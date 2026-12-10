@@ -217,7 +217,7 @@ export class GeminiService {
   }
 
   private resolveModel(): string {
-    return (this.explicitModel ?? process.env.GEMINI_MODEL ?? 'gemini-2.5-flash').trim();
+    return (this.explicitModel ?? process.env.GEMINI_MODEL ?? 'gemini-3.5-flash-lite').trim();
   }
 
   isConfigured(): boolean {
