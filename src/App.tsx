@@ -1,0 +1,32 @@
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { ReportProvider } from './context/ReportContext';
+import { WelcomeHome } from './pages/WelcomeHome';
+import { ReportingWorkspace } from './pages/ReportingWorkspace';
+import { AdaptiveConversation } from './pages/AdaptiveConversation';
+import { ReportPreview } from './pages/ReportPreview';
+import { SubmissionSuccess } from './pages/SubmissionSuccess';
+import { ReportTracking } from './pages/ReportTracking';
+import { MyReports } from './pages/MyReports';
+import { CoordinatorWorkspace } from './pages/CoordinatorWorkspace';
+
+export function App() {
+  return (
+    <ReportProvider>
+      <BrowserRouter>
+        <Routes>
+          <Route path="/" element={<WelcomeHome />} />
+          <Route path="/report" element={<ReportingWorkspace />} />
+          <Route path="/report/conversation" element={<AdaptiveConversation />} />
+          <Route path="/report/preview" element={<ReportPreview />} />
+          <Route path="/report/success/:code?" element={<SubmissionSuccess />} />
+          <Route path="/track/:code?" element={<ReportTracking />} />
+          <Route path="/my-reports" element={<MyReports />} />
+          <Route path="/coordinator" element={<CoordinatorWorkspace />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </BrowserRouter>
+    </ReportProvider>
+  );
+}
+
+export default App;
