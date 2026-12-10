@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ReporterHeader } from '../components/ReporterHeader';
 import { useReportDraft } from '../context/ReportContext';
@@ -25,6 +25,12 @@ export function RapidEvidenceReporting() {
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const voiceRef = useRef(createVoiceCapture());
+
+  useEffect(() => {
+    return () => {
+      voiceRef.current.stop();
+    };
+  }, []);
 
   const [listening, setListening] = useState(false);
   const [showLocationBox, setShowLocationBox] = useState(Boolean(draft.location));

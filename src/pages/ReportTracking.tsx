@@ -336,12 +336,18 @@ export function ReportTracking() {
                           className="w-20 h-16 object-cover rounded-md border border-border"
                         />
                       ) : (
-                        <span
+                        <a
                           key={att.id}
-                          className="px-2.5 py-1 rounded-md bg-background border border-border text-body-sm text-deep-navy"
+                          href={att.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-background border border-border text-body-sm text-primary hover:border-primary hover:underline"
                         >
-                          {att.originalName}
-                        </span>
+                          <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                            download
+                          </span>
+                          <span>{att.originalName}</span>
+                        </a>
                       ),
                     )}
                   </div>

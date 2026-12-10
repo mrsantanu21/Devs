@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { AdaptiveComponent, UploadedAttachment } from '../../shared/schemas';
 import { uploadFileApi } from '../lib/api';
 import { createVoiceCapture, detectBrowserLocation } from '../lib/voiceAndGeo';
@@ -376,6 +376,12 @@ function VoiceInputCard({ component, value, onChange }: AdaptiveComponentProps) 
   const [listening, setListening] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const voiceRef = useRef(createVoiceCapture());
+
+  useEffect(() => {
+    return () => {
+      voiceRef.current.stop();
+    };
+  }, []);
 
   const toggleVoice = () => {
     setError(null);

@@ -146,6 +146,8 @@ test('Record real failure handling, authorization, attachments, and SQLite persi
       `${srv.baseUrl}/api/attachments/${attachmentId}?code=${encodeURIComponent(trackingCode)}`,
     );
     assert.equal(authAtt.status, 200);
+    assert.equal(authAtt.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(authAtt.headers.get('x-frame-options'), 'DENY');
 
     // Coordinator endpoints reject unauthorized requests
     const unauthCoord = await fetch(`${srv.baseUrl}/api/incidents?scope=coordinator`);

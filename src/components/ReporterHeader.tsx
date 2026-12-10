@@ -77,6 +77,34 @@ export function ReporterHeader({
           </div>
         </div>
       </div>
+
+      {/* Mobile Navigation */}
+      <nav
+        aria-label="Mobile Reporter Navigation"
+        className="flex md:hidden items-center justify-around gap-1 px-4 py-2 bg-background border-t border-border"
+      >
+        <Link
+          to="/report"
+          aria-current={activeTab === 'report' ? 'page' : undefined}
+          className={navClass('report')}
+        >
+          New Report
+        </Link>
+        <Link
+          to="/my-reports"
+          aria-current={activeTab === 'my-reports' ? 'page' : undefined}
+          className={navClass('my-reports')}
+        >
+          My Reports
+        </Link>
+        <Link
+          to="/track"
+          aria-current={activeTab === 'track' ? 'page' : undefined}
+          className={navClass('track')}
+        >
+          Track Report
+        </Link>
+      </nav>
     </header>
   );
 }

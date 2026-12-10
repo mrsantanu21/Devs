@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ReporterHeader } from '../components/ReporterHeader';
 import { useReportDraft } from '../context/ReportContext';
@@ -29,6 +29,12 @@ export function ReportingWorkspace() {
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const voiceRef = useRef(createVoiceCapture());
+
+  useEffect(() => {
+    return () => {
+      voiceRef.current.stop();
+    };
+  }, []);
 
   const [listening, setListening] = useState(false);
   const [showLocationBox, setShowLocationBox] = useState(Boolean(draft.location));
