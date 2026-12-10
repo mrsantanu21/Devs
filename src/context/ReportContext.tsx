@@ -45,6 +45,9 @@ interface ReportContextValue {
   resetDraft: () => void;
   myReportCodes: string[];
   rememberSubmittedCode: (code: string) => void;
+  forgetSubmittedCode: (code: string) => void;
+  flashNotice: string | null;
+  setFlashNotice: (message: string | null) => void;
 }
 
 const ReportContext = createContext<ReportContextValue | null>(null);
@@ -71,6 +74,7 @@ export function ReportProvider({ children }: { children: React.ReactNode }) {
     }
     return [];
   });
+  const [flashNotice, setFlashNotice] = useState<string | null>(null);
 
   useEffect(() => {
     try {
@@ -142,6 +146,24 @@ export function ReportProvider({ children }: { children: React.ReactNode }) {
     });
   };
 
+  const forgetSubmittedCode = (code: string) => {
+    const normalized = code.trim().toUpperCase();
+    setMyReportCodes((prev) => {
+      const next = prev.filter((c) => c.trim().toUpperCase() !== normalized);
+      try {
+        localStorage.setItem(MY_REPORTS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+    setDraft((prev) =>
+      prev.submittedIncident?.trackingCode.toUpperCase() === normalized
+        ? { ...prev, submittedIncident: null }
+        : prev,
+    );
+  };
+
   return (
     <ReportContext.Provider
       value={{
@@ -158,6 +180,9 @@ export function ReportProvider({ children }: { children: React.ReactNode }) {
         resetDraft,
         myReportCodes,
         rememberSubmittedCode,
+        forgetSubmittedCode,
+        flashNotice,
+        setFlashNotice,
       }}
     >
       {children}

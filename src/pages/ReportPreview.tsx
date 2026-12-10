@@ -5,6 +5,8 @@ import { useReportDraft } from '../context/ReportContext';
 import { createIncidentApi } from '../lib/api';
 import { formatShortDateTime } from '../lib/voiceAndGeo';
 
+type FieldKey = 'title' | 'category' | 'summary';
+
 export function ReportPreview() {
   const navigate = useNavigate();
   const {
@@ -16,7 +18,18 @@ export function ReportPreview() {
   } = useReportDraft();
 
   const hasAiOutput = Boolean(draft.structuredReport || draft.analysis);
-  const [editing, setEditing] = useState(!hasAiOutput);
+  const [editingAll, setEditingAll] = useState(!hasAiOutput);
+  const [editingField, setEditingField] = useState<Record<FieldKey, boolean>>({
+    title: !hasAiOutput,
+    category: !hasAiOutput,
+    summary: !hasAiOutput,
+  });
+  const [verifiedField, setVerifiedField] = useState<Record<FieldKey, boolean>>({
+    title: false,
+    category: false,
+    summary: false,
+  });
+
   const [title, setTitle] = useState(
     draft.structuredReport?.title || draft.analysis?.suggestedTitle || '',
   );
@@ -50,11 +63,27 @@ export function ReportPreview() {
     }
   }, [draft.description, draft.structuredReport, draft.attachments.length, navigate]);
 
+  const toggleAllEditing = () => {
+    const next = !editingAll;
+    setEditingAll(next);
+    setEditingField({ title: next, category: next, summary: next });
+  };
+
+  const toggleSingleField = (key: FieldKey) => {
+    setEditingField((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const verifyField = (key: FieldKey) => {
+    setVerifiedField((prev) => ({ ...prev, [key]: true }));
+    setEditingField((prev) => ({ ...prev, [key]: false }));
+  };
+
   const handleConfirmSubmit = async () => {
     setError(null);
     if (title.trim().length < 3 || category.trim().length < 2 || summary.trim().length < 3) {
       setError('Please enter a Report Title, Category, and Summary (at least 3 characters each).');
-      setEditing(true);
+      setEditingAll(true);
+      setEditingField({ title: true, category: true, summary: true });
       return;
     }
 
@@ -85,12 +114,29 @@ export function ReportPreview() {
     }
   };
 
-  const editableClass = editing
-    ? 'border-primary bg-surface'
-    : 'border-transparent bg-background';
-
   const observedFacts =
     draft.structuredReport?.observedFacts || draft.analysis?.observedFromImage || [];
+
+  const renderFieldBadge = (key: FieldKey) => {
+    if (verifiedField[key]) {
+      return (
+        <span className="ai-tag inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-success-bg border border-success/35 text-on-success-bg text-label-sm font-semibold">
+          <span className="material-symbols-outlined text-[13px]" aria-hidden="true">
+            check_circle
+          </span>
+          <span>Verified</span>
+        </span>
+      );
+    }
+    return (
+      <span className="ai-tag inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-light-blue border border-primary/30 text-on-light-blue text-label-sm font-semibold">
+        <span className="material-symbols-outlined text-[13px] text-primary" aria-hidden="true">
+          auto_awesome
+        </span>
+        <span>{hasAiOutput ? 'AI Generated' : 'Manual'}</span>
+      </span>
+    );
+  };
 
   return (
     <div className="min-h-screen flex flex-col bg-background text-on-background">
@@ -105,43 +151,43 @@ export function ReportPreview() {
             </h1>
             <p className="text-body-md text-secondary-text">
               {hasAiOutput
-                ? 'Review and edit any AI-suggested details before confirming submission.'
+                ? 'Verify or adjust any AI-generated details below before submitting.'
                 : 'AI analysis was not used. Review and complete the report fields manually before submitting.'}
             </p>
           </div>
           <button
             id="toggle-edit-btn"
             type="button"
-            onClick={() => setEditing((v) => !v)}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-md bg-surface border border-border-strong text-label-lg text-deep-navy hover:bg-surface-subtle transition-colors self-start"
+            onClick={toggleAllEditing}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-md bg-deep-navy text-on-deep-navy text-label-lg font-semibold shadow-sm hover:bg-primary transition-colors self-start"
           >
             <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-              {editing ? 'check' : 'edit'}
+              {editingAll ? 'check' : 'edit_note'}
             </span>
-            <span>{editing ? 'Save Edits' : 'Edit Details'}</span>
+            <span>{editingAll ? 'Done Editing' : 'Edit All Fields'}</span>
           </button>
         </div>
 
         {/* Provenance Legend */}
-        <div className="flex flex-wrap items-center gap-3 p-3.5 rounded-lg bg-surface border border-border">
-          <span className="text-label-md text-secondary-text">Field provenance:</span>
-          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-light-blue text-on-light-blue text-label-md">
+        <div className="flex flex-wrap items-center gap-3 p-3.5 rounded-xl bg-surface border border-border">
+          <span className="text-label-md text-secondary-text font-medium">Field source:</span>
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-light-blue border border-primary/30 text-on-light-blue text-label-sm font-semibold">
             <span className="material-symbols-outlined text-[14px] text-primary" aria-hidden="true">
               auto_awesome
             </span>
-            {hasAiOutput ? 'AI Suggested (Editable)' : 'Manual Entry'}
+            {hasAiOutput ? 'AI Generated' : 'Manual Entry'}
           </span>
-          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-surface-subtle text-on-surface-subtle text-label-md">
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-surface-subtle border border-border text-on-surface-subtle text-label-sm font-semibold">
             <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
               person
             </span>
             Supplied by You
           </span>
-          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-success-bg text-on-success-bg text-label-md">
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-success-bg border border-success/35 text-on-success-bg text-label-sm font-semibold">
             <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
               check_circle
             </span>
-            Confirmed by You
+            Verified
           </span>
         </div>
 
@@ -158,74 +204,165 @@ export function ReportPreview() {
         <section className="bg-surface border border-border rounded-xl p-6 shadow-sm flex flex-col gap-6">
           {/* Title & Category */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5 pb-5 border-b border-border">
-            <div className="flex flex-col gap-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-label-md text-secondary-text">Report Title</span>
-                <span className="px-2 py-0.5 rounded-full bg-light-blue text-on-light-blue text-label-md">
-                  {hasAiOutput ? 'AI Suggested' : 'Manual'}
-                </span>
+            <div
+              className={`ai-field-card flex flex-col gap-2.5 p-4 rounded-xl bg-background border transition-colors ${
+                verifiedField.title ? 'border-success/40' : 'border-primary/25'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <label htmlFor="field-title" className="text-label-md text-deep-navy font-semibold">
+                    Report Title
+                  </label>
+                  {renderFieldBadge('title')}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => toggleSingleField('title')}
+                    className="inline-edit-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-surface border border-border-strong text-label-sm font-semibold text-deep-navy hover:border-primary hover:bg-light-blue transition-colors"
+                  >
+                    <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
+                      {editingField.title ? 'check' : 'edit'}
+                    </span>
+                    <span>{editingField.title ? 'Done' : 'Edit'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => verifyField('title')}
+                    className="verify-field-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-surface border border-border-strong text-label-sm font-semibold text-deep-navy hover:border-success hover:bg-success-bg hover:text-on-success-bg transition-colors"
+                  >
+                    <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
+                      check
+                    </span>
+                    <span>{verifiedField.title ? 'Verified' : 'Verify'}</span>
+                  </button>
+                </div>
               </div>
               <input
                 id="field-title"
                 type="text"
-                readOnly={!editing}
+                readOnly={!editingField.title}
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder="Enter a clear report title..."
-                className={`editable-field w-full px-3 py-2 rounded-md border text-title-md text-deep-navy font-semibold focus:border-primary focus:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-primary ${editableClass}`}
+                className={`editable-field w-full px-3.5 py-2.5 rounded-lg bg-surface border text-body-md sm:text-title-md text-deep-navy font-semibold focus:border-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                  editingField.title ? 'border-primary ring-2 ring-primary/15' : 'border-border'
+                }`}
               />
             </div>
 
-            <div className="flex flex-col gap-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-label-md text-secondary-text">Category</span>
-                <span className="px-2 py-0.5 rounded-full bg-light-blue text-on-light-blue text-label-md">
-                  {hasAiOutput ? 'AI Suggested' : 'Manual'}
-                </span>
+            <div
+              className={`ai-field-card flex flex-col gap-2.5 p-4 rounded-xl bg-background border transition-colors ${
+                verifiedField.category ? 'border-success/40' : 'border-primary/25'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <label htmlFor="field-category" className="text-label-md text-deep-navy font-semibold">
+                    Category
+                  </label>
+                  {renderFieldBadge('category')}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => toggleSingleField('category')}
+                    className="inline-edit-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-surface border border-border-strong text-label-sm font-semibold text-deep-navy hover:border-primary hover:bg-light-blue transition-colors"
+                  >
+                    <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
+                      {editingField.category ? 'check' : 'edit'}
+                    </span>
+                    <span>{editingField.category ? 'Done' : 'Edit'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => verifyField('category')}
+                    className="verify-field-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-surface border border-border-strong text-label-sm font-semibold text-deep-navy hover:border-success hover:bg-success-bg hover:text-on-success-bg transition-colors"
+                  >
+                    <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
+                      check
+                    </span>
+                    <span>{verifiedField.category ? 'Verified' : 'Verify'}</span>
+                  </button>
+                </div>
               </div>
               <input
                 id="field-category"
                 type="text"
-                readOnly={!editing}
+                readOnly={!editingField.category}
                 value={category}
                 onChange={(e) => setCategory(e.target.value)}
                 placeholder="e.g., Infrastructure, Health, Technical..."
-                className={`editable-field w-full px-3 py-2 rounded-md border text-title-md text-deep-navy font-semibold focus:border-primary focus:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-primary ${editableClass}`}
+                className={`editable-field w-full px-3.5 py-2.5 rounded-lg bg-surface border text-body-md sm:text-title-md text-deep-navy font-semibold focus:border-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                  editingField.category ? 'border-primary ring-2 ring-primary/15' : 'border-border'
+                }`}
               />
             </div>
           </div>
 
-          {/* Original Description vs Summary */}
+          {/* Original Description vs AI Summary */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5 pb-5 border-b border-border">
-            <div className="flex flex-col gap-1.5">
+            <div className="flex flex-col gap-2.5 p-4 rounded-xl bg-background border border-border">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-label-md text-secondary-text">Your Original Description</span>
-                <span className="px-2 py-0.5 rounded-full bg-surface-subtle text-on-surface-subtle text-label-md">
-                  Supplied by You
+                <span className="text-label-md text-deep-navy font-semibold">
+                  Your Original Description
+                </span>
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-surface-subtle border border-border text-on-surface-subtle text-label-sm font-semibold">
+                  <span className="material-symbols-outlined text-[13px]" aria-hidden="true">
+                    person
+                  </span>
+                  <span>Supplied by You</span>
                 </span>
               </div>
-              <div className="p-3.5 rounded-md bg-background border border-border text-body-md text-primary-text">
+              <div className="p-3.5 rounded-lg bg-surface border border-border text-body-md text-primary-text flex-1">
                 &ldquo;{draft.description}&rdquo;
               </div>
             </div>
 
-            <div className="flex flex-col gap-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-label-md text-secondary-text">
-                  {hasAiOutput ? 'AI-Generated Summary' : 'Report Summary'}
-                </span>
-                <span className="px-2 py-0.5 rounded-full bg-light-blue text-on-light-blue text-label-md">
-                  {hasAiOutput ? 'AI Suggested' : 'Manual'}
-                </span>
+            <div
+              className={`ai-field-card flex flex-col gap-2.5 p-4 rounded-xl bg-background border transition-colors ${
+                verifiedField.summary ? 'border-success/40' : 'border-primary/25'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <label htmlFor="field-summary" className="text-label-md text-deep-navy font-semibold">
+                    {hasAiOutput ? 'AI-Generated Summary' : 'Report Summary'}
+                  </label>
+                  {renderFieldBadge('summary')}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => toggleSingleField('summary')}
+                    className="inline-edit-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-surface border border-border-strong text-label-sm font-semibold text-deep-navy hover:border-primary hover:bg-light-blue transition-colors"
+                  >
+                    <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
+                      {editingField.summary ? 'check' : 'edit'}
+                    </span>
+                    <span>{editingField.summary ? 'Done' : 'Edit'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => verifyField('summary')}
+                    className="verify-field-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-surface border border-border-strong text-label-sm font-semibold text-deep-navy hover:border-success hover:bg-success-bg hover:text-on-success-bg transition-colors"
+                  >
+                    <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
+                      check
+                    </span>
+                    <span>{verifiedField.summary ? 'Verified' : 'Verify'}</span>
+                  </button>
+                </div>
               </div>
               <textarea
                 id="field-summary"
-                rows={3}
-                readOnly={!editing}
+                rows={4}
+                readOnly={!editingField.summary}
                 value={summary}
                 onChange={(e) => setSummary(e.target.value)}
-                className={`editable-field w-full p-3.5 rounded-md border text-body-md text-primary-text focus:border-primary focus:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-primary resize-none ${
-                  editing ? 'border-primary bg-surface' : 'border-border bg-background'
+                className={`editable-field w-full p-3.5 rounded-lg bg-surface border text-body-md text-primary-text focus:border-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-primary resize-none ${
+                  editingField.summary ? 'border-primary ring-2 ring-primary/15' : 'border-border'
                 }`}
               />
             </div>
@@ -233,7 +370,7 @@ export function ReportPreview() {
 
           {observedFacts.length > 0 && (
             <div className="pb-5 border-b border-border flex flex-col gap-2">
-              <span className="text-label-md text-secondary-text">
+              <span className="text-label-md text-secondary-text font-medium">
                 Observed Details from Attached Photo(s)
               </span>
               <ul className="list-disc pl-5 text-body-sm text-primary-text space-y-1">
@@ -248,12 +385,12 @@ export function ReportPreview() {
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-5 pb-5 border-b border-border">
             <div className="flex flex-col gap-1.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-label-md text-secondary-text">Location</span>
-                <span className="px-2 py-0.5 rounded-full bg-success-bg text-on-success-bg text-label-md">
-                  Confirmed
+                <span className="text-label-md text-secondary-text font-medium">Location</span>
+                <span className="px-2 py-0.5 rounded-md bg-success-bg border border-success/35 text-on-success-bg text-label-sm font-semibold">
+                  Verified
                 </span>
               </div>
-              {editing ? (
+              {editingAll ? (
                 <input
                   type="text"
                   value={location}
@@ -270,12 +407,12 @@ export function ReportPreview() {
 
             <div className="flex flex-col gap-1.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-label-md text-secondary-text">Date &amp; Time</span>
-                <span className="px-2 py-0.5 rounded-full bg-surface-subtle text-on-surface-subtle text-label-md">
+                <span className="text-label-md text-secondary-text font-medium">Date &amp; Time</span>
+                <span className="px-2 py-0.5 rounded-md bg-surface-subtle border border-border text-on-surface-subtle text-label-sm font-semibold">
                   Supplied by You
                 </span>
               </div>
-              {editing ? (
+              {editingAll ? (
                 <input
                   type="text"
                   value={occurredAt}
@@ -291,12 +428,14 @@ export function ReportPreview() {
 
             <div className="flex flex-col gap-1.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-label-md text-secondary-text">Confirmed Severity</span>
-                <span className="px-2 py-0.5 rounded-full bg-success-bg text-on-success-bg text-label-md">
-                  Confirmed
+                <span className="text-label-md text-secondary-text font-medium">
+                  Confirmed Severity
+                </span>
+                <span className="px-2 py-0.5 rounded-md bg-success-bg border border-success/35 text-on-success-bg text-label-sm font-semibold">
+                  Verified
                 </span>
               </div>
-              {editing ? (
+              {editingAll ? (
                 <select
                   value={severityLabel}
                   onChange={(e) => setSeverityLabel(e.target.value)}
@@ -308,7 +447,7 @@ export function ReportPreview() {
                   <option value="Critical — Urgent Attention">Critical — Urgent Attention</option>
                 </select>
               ) : (
-                <span className="inline-flex items-center gap-1.5 self-start px-2.5 py-1 rounded-full bg-danger-bg text-on-danger-bg text-label-md">
+                <span className="inline-flex items-center gap-1.5 self-start px-2.5 py-1 rounded-full bg-danger-bg text-on-danger-bg text-label-md font-semibold">
                   <span className="w-1.5 h-1.5 rounded-full bg-danger" aria-hidden="true" />
                   {severityLabel}
                 </span>
@@ -319,7 +458,9 @@ export function ReportPreview() {
           {/* Supporting Attachments & Additional Details */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5 items-start">
             <div className="flex flex-col gap-2">
-              <span className="text-label-md text-secondary-text">Supporting Attachments</span>
+              <span className="text-label-md text-secondary-text font-medium">
+                Supporting Attachments
+              </span>
               {draft.attachments.length === 0 ? (
                 <div className="p-3.5 rounded-lg bg-background border border-border text-body-sm text-secondary-text">
                   No files attached (Optional)
@@ -345,12 +486,14 @@ export function ReportPreview() {
                         </div>
                       )}
                       <div className="flex-1 flex flex-col">
-                        <span className="text-label-lg text-deep-navy">{att.originalName}</span>
+                        <span className="text-label-lg text-deep-navy font-semibold">
+                          {att.originalName}
+                        </span>
                         <span className="text-body-sm text-secondary-text">
                           {(att.sizeBytes / 1024).toFixed(0)} KB
                         </span>
                       </div>
-                      {editing && (
+                      {editingAll && (
                         <button
                           type="button"
                           onClick={() => removeAttachment(att.id)}
@@ -366,10 +509,12 @@ export function ReportPreview() {
             </div>
 
             <div className="flex flex-col gap-2">
-              <span className="text-label-md text-secondary-text">Additional Details</span>
+              <label htmlFor="additional-notes" className="text-label-md text-secondary-text font-medium">
+                Additional Details
+              </label>
               <textarea
                 id="additional-notes"
-                rows={3}
+                rows={2}
                 value={draft.additionalDetails}
                 onChange={(e) => setAdditionalDetails(e.target.value)}
                 placeholder="Optional: add landmarks or extra context..."

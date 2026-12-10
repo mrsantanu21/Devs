@@ -15,6 +15,7 @@ import {
 import {
   addInternalNote,
   createIncident,
+  deleteIncidentByReporter,
   getAttachmentById,
   getAttachmentsByIds,
   getIncidentByIdOrCode,
@@ -23,6 +24,7 @@ import {
   updateIncidentStatus,
 } from './db.js';
 import { AiServiceError, analyzeProblem, structureReport } from './ai.js';
+import { defaultGeminiService } from './services/geminiService.js';
 
 const ALLOWED_IMAGE_MIME = new Set([
   'image/jpeg',
@@ -45,8 +47,12 @@ export function getCoordinatorAccessCode(): string {
   return process.env.COORDINATOR_ACCESS_CODE?.trim() || 'RECORD-COORD-2026';
 }
 
-export function createApp(options: { db: DatabaseSync; uploadsDir: string }) {
-  const { db, uploadsDir } = options;
+export function createApp(options: {
+  db: DatabaseSync;
+  uploadsDir: string;
+  unlinkFile?: (filePath: string) => void;
+}) {
+  const { db, uploadsDir, unlinkFile } = options;
 
   if (!fs.existsSync(uploadsDir)) {
     fs.mkdirSync(uploadsDir, { recursive: true });
@@ -102,7 +108,8 @@ export function createApp(options: { db: DatabaseSync; uploadsDir: string }) {
   app.get('/api/health', (_req, res) => {
     res.json({
       ok: true,
-      geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      geminiConfigured: defaultGeminiService.isConfigured(),
+      geminiCircuitState: defaultGeminiService.getCircuitState(),
       timestamp: new Date().toISOString(),
     });
   });
@@ -138,8 +145,9 @@ export function createApp(options: { db: DatabaseSync; uploadsDir: string }) {
     } catch (err) {
       if (err instanceof AiServiceError) {
         res.status(err.statusCode).json({
-          error: err.message,
+          error: err.userMessage,
           code: err.code,
+          retryable: err.retryable,
           manualFallbackAvailable: true,
         });
         return;
@@ -147,7 +155,8 @@ export function createApp(options: { db: DatabaseSync; uploadsDir: string }) {
       console.error('[POST /api/ai/analyze]', err);
       res.status(500).json({
         error: 'Unexpected error during AI analysis.',
-        code: 'INTERNAL_ERROR',
+        code: 'GEMINI_INTERNAL_ERROR',
+        retryable: false,
         manualFallbackAvailable: true,
       });
     }
@@ -178,8 +187,9 @@ export function createApp(options: { db: DatabaseSync; uploadsDir: string }) {
     } catch (err) {
       if (err instanceof AiServiceError) {
         res.status(err.statusCode).json({
-          error: err.message,
+          error: err.userMessage,
           code: err.code,
+          retryable: err.retryable,
           manualFallbackAvailable: true,
         });
         return;
@@ -187,7 +197,8 @@ export function createApp(options: { db: DatabaseSync; uploadsDir: string }) {
       console.error('[POST /api/ai/structure]', err);
       res.status(500).json({
         error: 'Unexpected error during report structuring.',
-        code: 'INTERNAL_ERROR',
+        code: 'GEMINI_INTERNAL_ERROR',
+        retryable: false,
         manualFallbackAvailable: true,
       });
     }
@@ -377,6 +388,78 @@ export function createApp(options: { db: DatabaseSync; uploadsDir: string }) {
       return;
     }
     res.json(updated);
+  });
+
+  app.delete('/api/incidents/:id', (req, res) => {
+    const idParam = String(req.params.id ?? '').trim();
+    if (!idParam) {
+      res.status(400).json({ error: 'Invalid report ID.' });
+      return;
+    }
+
+    const headerCode = req.header('x-tracking-code');
+    const bodyCode =
+      typeof req.body?.trackingCode === 'string' ? req.body.trackingCode : undefined;
+    const queryCode =
+      typeof req.query.code === 'string'
+        ? req.query.code
+        : typeof req.query.trackingCode === 'string'
+          ? req.query.trackingCode
+          : undefined;
+
+    const trackingCode = (headerCode || bodyCode || queryCode || '').trim();
+    if (!trackingCode) {
+      res.status(401).json({
+        error: 'Tracking code authorization is required to delete a report.',
+        code: 'UNAUTHORIZED',
+      });
+      return;
+    }
+
+    try {
+      const result = deleteIncidentByReporter(
+        db,
+        idParam,
+        trackingCode,
+        uploadsDir,
+        unlinkFile,
+      );
+
+      if (result.outcome === 'not_found') {
+        res.status(404).json({ error: 'Report not found.' });
+        return;
+      }
+
+      if (result.outcome === 'unauthorized') {
+        res.status(403).json({
+          error: 'Invalid tracking code for this report.',
+          code: 'FORBIDDEN',
+        });
+        return;
+      }
+
+      if (result.outcome === 'ineligible') {
+        res.status(409).json({
+          error:
+            'This report can no longer be deleted because it has entered coordinator review.',
+          code: 'DELETE_LOCKED',
+          status: result.status,
+          reviewLocked: result.reviewLocked,
+        });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        deletedId: result.deletedId,
+        trackingCode: result.trackingCode,
+        message: 'Report deleted successfully.',
+        fileCleanupWarnings: result.fileCleanupWarnings,
+      });
+    } catch (err) {
+      console.error('[DELETE /api/incidents/:id]', err);
+      res.status(500).json({ error: 'Failed to delete report.' });
+    }
   });
 
   return app;

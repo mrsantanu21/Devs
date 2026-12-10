@@ -169,6 +169,8 @@ export interface IncidentRecord {
   attachments: UploadedAttachment[];
   status: IncidentStatus;
   aiSource: string;
+  reviewLocked: boolean;
+  canDelete: boolean;
   isTestData: boolean;
   createdAt: string;
   updatedAt: string;

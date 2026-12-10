@@ -188,3 +188,16 @@ export async function addInternalNoteApi(
   });
   return handleJson<IncidentRecord>(res);
 }
+
+export async function deleteIncidentApi(
+  id: string,
+  trackingCode: string,
+): Promise<{ ok: boolean; deletedId: string; trackingCode: string; message: string }> {
+  const res = await fetch(`/api/incidents/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: {
+      'X-Tracking-Code': trackingCode,
+    },
+  });
+  return handleJson(res);
+}

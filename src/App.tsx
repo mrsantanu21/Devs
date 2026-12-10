@@ -2,6 +2,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { ReportProvider } from './context/ReportContext';
 import { WelcomeHome } from './pages/WelcomeHome';
 import { ReportingWorkspace } from './pages/ReportingWorkspace';
+import { RapidEvidenceReporting } from './pages/RapidEvidenceReporting';
 import { AdaptiveConversation } from './pages/AdaptiveConversation';
 import { ReportPreview } from './pages/ReportPreview';
 import { SubmissionSuccess } from './pages/SubmissionSuccess';
@@ -16,6 +17,7 @@ export function App() {
         <Routes>
           <Route path="/" element={<WelcomeHome />} />
           <Route path="/report" element={<ReportingWorkspace />} />
+          <Route path="/report/rapid" element={<RapidEvidenceReporting />} />
           <Route path="/report/conversation" element={<AdaptiveConversation />} />
           <Route path="/report/preview" element={<ReportPreview />} />
           <Route path="/report/success/:code?" element={<SubmissionSuccess />} />
