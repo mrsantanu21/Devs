@@ -8,7 +8,7 @@ import { listIncidentsApi } from '../lib/api';
 import { formatShortDate } from '../lib/voiceAndGeo';
 import type { IncidentRecord } from '../../shared/schemas';
 
-const FILTER_OPTIONS = ['all', 'Submitted', 'Under Review', 'In Progress', 'Resolved'] as const;
+const FILTER_OPTIONS = ['all', 'Submitted', 'Under Review', 'In Progress', 'Resolved', 'Closed'] as const;
 
 export function MyReports() {
   const { myReportCodes } = useReportDraft();

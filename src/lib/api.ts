@@ -6,6 +6,7 @@ import {
   type CreateIncidentRequest,
   type IncidentRecord,
   type IncidentStatus,
+  type SoundPreferences,
   type UploadedAttachment,
   type UrgencyLevel,
 } from '../../shared/schemas';
@@ -56,6 +57,7 @@ export async function analyzeProblemApi(payload: {
   description: string;
   location?: string;
   attachmentIds?: string[];
+  categoryOverride?: string;
 }): Promise<AiAnalysisResponse> {
   const res = await fetch('/api/ai/analyze', {
     method: 'POST',
@@ -200,4 +202,37 @@ export async function deleteIncidentApi(
     },
   });
   return handleJson(res);
+}
+
+export async function deleteIncidentAsCoordinatorApi(
+  id: string,
+  coordinatorCode: string,
+): Promise<{ ok: boolean; deletedId: string; trackingCode: string; message: string }> {
+  const res = await fetch(`/api/incidents/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: {
+      'X-Coordinator-Code': coordinatorCode,
+    },
+  });
+  return handleJson(res);
+}
+
+export async function getSoundPreferencesApi(): Promise<SoundPreferences> {
+  const res = await fetch('/api/settings/sound');
+  return handleJson<SoundPreferences>(res);
+}
+
+export async function updateSoundPreferencesApi(
+  prefs: SoundPreferences,
+  coordinatorCode: string,
+): Promise<SoundPreferences> {
+  const res = await fetch('/api/settings/sound', {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Coordinator-Code': coordinatorCode,
+    },
+    body: JSON.stringify(prefs),
+  });
+  return handleJson<SoundPreferences>(res);
 }

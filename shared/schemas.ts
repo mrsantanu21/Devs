@@ -61,6 +61,8 @@ export const AiAnalysisResponseSchema = z.object({
   urgencyReason: z.string().optional(),
   assistantReply: z.string().min(1),
   observedFromImage: z.array(z.string()).default([]),
+  visibleHazards: z.array(z.string()).default([]),
+  evidenceSummary: z.string().default(''),
   uncertainties: z.array(z.string()).default([]),
   safetyNotice: SafetyNoticeSchema.nullable().default(null),
   components: z.array(AdaptiveComponentSchema).min(1).max(6),
@@ -84,6 +86,7 @@ export const AiAnalyzeRequestSchema = z.object({
   description: z.string().trim().min(3, 'Please describe the problem in at least a few words.').max(4000),
   location: z.string().trim().max(300).optional(),
   attachmentIds: z.array(z.string().min(1)).max(10).optional().default([]),
+  categoryOverride: z.string().trim().min(1).max(120).optional(),
 });
 
 export const AiStructureRequestSchema = z.object({
@@ -135,6 +138,37 @@ export const AddInternalNoteRequestSchema = z.object({
   note: z.string().trim().min(1, 'Note cannot be empty').max(2000),
   actor: z.string().trim().max(80).optional().default('Coordinator'),
 });
+
+export const SoundEventTypeSchema = z.enum([
+  'SUCCESS',
+  'NEW_REPORT',
+  'STATUS_UPDATE',
+  'WARNING',
+]);
+export type SoundEventType = z.infer<typeof SoundEventTypeSchema>;
+
+export const SoundPreferencesSchema = z.object({
+  enabled: z.boolean(),
+  volume: z.number().int().min(0).max(100),
+  events: z.object({
+    SUCCESS: z.boolean(),
+    NEW_REPORT: z.boolean(),
+    STATUS_UPDATE: z.boolean(),
+    WARNING: z.boolean(),
+  }),
+});
+export type SoundPreferences = z.infer<typeof SoundPreferencesSchema>;
+
+export const DEFAULT_SOUND_PREFERENCES: SoundPreferences = {
+  enabled: true,
+  volume: 40,
+  events: {
+    SUCCESS: true,
+    NEW_REPORT: true,
+    STATUS_UPDATE: true,
+    WARNING: true,
+  },
+};
 
 export interface StatusHistoryEntry {
   id: number;

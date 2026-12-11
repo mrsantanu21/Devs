@@ -1,21 +1,18 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import type {
+  AdaptiveComponentType,
   AiAnalysisResponse,
   AiStructuredReport,
   IncidentRecord,
   UploadedAttachment,
 } from '../../shared/schemas';
+import {
+  applyAnalysisToDraft,
+  applyAnswerToDraft,
+  type ReportDraftState,
+} from '../../shared/reportDraft';
 
-export interface ReportDraftState {
-  description: string;
-  location: string;
-  attachments: UploadedAttachment[];
-  analysis: AiAnalysisResponse | null;
-  answers: Record<string, string | string[]>;
-  structuredReport: AiStructuredReport | null;
-  additionalDetails: string;
-  submittedIncident: IncidentRecord | null;
-}
+export type { ReportDraftState };
 
 const DEFAULT_DRAFT: ReportDraftState = {
   description: '',
@@ -38,7 +35,12 @@ interface ReportContextValue {
   addAttachment: (att: UploadedAttachment) => void;
   removeAttachment: (id: string) => void;
   setAnalysis: (analysis: AiAnalysisResponse | null) => void;
-  setAnswer: (componentId: string, value: string | string[]) => void;
+  setAnswer: (
+    componentId: string,
+    value: string | string[],
+    componentType?: AdaptiveComponentType,
+  ) => void;
+  clearAnswers: () => void;
   setStructuredReport: (report: AiStructuredReport | null) => void;
   setAdditionalDetails: (details: string) => void;
   setSubmittedIncident: (incident: IncidentRecord | null) => void;
@@ -103,25 +105,16 @@ export function ReportProvider({ children }: { children: React.ReactNode }) {
     }));
 
   const setAnalysis = (analysis: AiAnalysisResponse | null) =>
-    setDraft((prev) => ({
-      ...prev,
-      analysis,
-      answers: analysis?.detectedLocation && !prev.location
-        ? { ...prev.answers, location: analysis.detectedLocation }
-        : prev.answers,
-    }));
+    setDraft((prev) => applyAnalysisToDraft(prev, analysis));
 
-  const setAnswer = (componentId: string, value: string | string[]) =>
-    setDraft((prev) => {
-      const next: ReportDraftState = {
-        ...prev,
-        answers: { ...prev.answers, [componentId]: value },
-      };
-      if (componentId === 'location' && typeof value === 'string') {
-        next.location = value;
-      }
-      return next;
-    });
+  const setAnswer = (
+    componentId: string,
+    value: string | string[],
+    componentType?: AdaptiveComponentType,
+  ) => setDraft((prev) => applyAnswerToDraft(prev, componentId, value, componentType));
+
+  const clearAnswers = () =>
+    setDraft((prev) => ({ ...prev, answers: {} }));
 
   const setStructuredReport = (structuredReport: AiStructuredReport | null) =>
     setDraft((prev) => ({ ...prev, structuredReport }));
@@ -174,6 +167,7 @@ export function ReportProvider({ children }: { children: React.ReactNode }) {
         removeAttachment,
         setAnalysis,
         setAnswer,
+        clearAnswers,
         setStructuredReport,
         setAdditionalDetails,
         setSubmittedIncident,

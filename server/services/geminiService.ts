@@ -127,8 +127,10 @@ You must return ONLY valid JSON matching this exact schema (no markdown, no code
   "urgency": "Low | Medium | High | Critical",
   "urgencyReason": "string",
   "assistantReply": "string (1-2 sentence reply explaining what you understood from the text and any attached images, and what follow-ups are needed)",
-  "observedFromImage": ["string (only directly observable facts from attached images; empty array [] if no images were provided)"],
-  "uncertainties": ["string (missing information or uncertainties that need clarification)"],
+  "observedFromImage": ["string (only directly observable facts from attached images; empty array [] if no images were provided or no clear visual details are visible)"],
+  "visibleHazards": ["string (potential visible hazards grounded strictly in attached images; empty array [] if none are visible)"],
+  "evidenceSummary": "string (1-2 sentence concise summary of relevant visual evidence, or empty string if no images/clear evidence)",
+  "uncertainties": ["string (missing information or uncertainties that cannot be confidently determined)"],
   "safetyNotice": null | { "severity": "danger" | "warning" | "info", "title": "string", "body": "string" },
   "suggestedTitle": "string (concise 4-9 word report title)",
   "suggestedSummary": "string (2-3 sentence neutral summary separating what the user reported vs what is observed)",
@@ -147,12 +149,14 @@ You must return ONLY valid JSON matching this exact schema (no markdown, no code
 }
 
 Rules:
-1. Base your analysis strictly on the user's actual description and actual attached images. Never fabricate facts or details not present in the input.
-2. Choose 3 to 5 contextual components in "components" tailored to the specific problem and missing information.
-3. If the problem involves health/medical symptoms or an accident/injury, include a "safetyNotice" with severity "danger" stating that Record does not provide medical diagnoses or automatic emergency dispatch.
-4. If the problem involves theft/allegation/interpersonal dispute, include a "safetyNotice" with severity "info" noting that Record documents accounts neutrally as reported information.
-5. For "safety_risk_cards", provide exactly 2 options with "label" and "description".
-6. For "single_choice_chips" or "multiple_choice_chips", provide 2 to 5 concise options.
+1. Base your analysis strictly on the user's actual description and actual attached images. Separate visible observations from assumptions. Never invent people, locations, damage, objects, or events.
+2. Never identify individuals in images, never make medical diagnoses, never treat an image as proof of an accusation, and never declare a situation safe simply because a hazard is not visible.
+3. Never automatically assign "Critical" urgency solely because an image contains an ambiguous object; clearly state uncertainty in "uncertainties" instead.
+4. Choose 3 to 5 contextual components in "components" tailored to the specific problem and missing information from both text and images.
+5. If the problem involves health/medical symptoms, an accident/injury, or a suspected visible hazard (e.g. downed wires, structural collapse, flooding), include a "safetyNotice" with appropriate severity stating that Record does not provide medical diagnoses or automatic emergency dispatch.
+6. If the problem involves theft/allegation/interpersonal dispute, include a "safetyNotice" with severity "info" noting that Record documents accounts neutrally as reported information.
+7. For "safety_risk_cards", provide exactly 2 options with "label" and "description".
+8. For "single_choice_chips" or "multiple_choice_chips", provide 2 to 5 concise options.
 `;
 
 export class GeminiService {
@@ -333,6 +337,7 @@ export class GeminiService {
     location?: string;
     attachments?: StoredAttachmentRow[];
     uploadsDir: string;
+    categoryOverride?: string;
   }): Promise<AiAnalysisResponse> {
     const attachments = input.attachments ?? [];
     const imageParts = buildImageParts(attachments, input.uploadsDir);
@@ -344,6 +349,7 @@ Analyze the user's description${imageParts.length > 0 ? ` and the ${imageParts.l
 
 User description: "${input.description}"
 ${input.location ? `User-provided location: "${input.location}"` : ''}
+${input.categoryOverride ? `User-selected category override: "${input.categoryOverride}" (Use this category and tailor the follow-up components, questions, and safety notice to this category while staying strictly grounded in the description and images.)` : ''}
 ${nonImageNames.length > 0 ? `Attached non-image documents: ${nonImageNames.join(', ')}` : ''}
 
 ${COMPONENT_REGISTRY_PROMPT}
@@ -357,6 +363,31 @@ ${COMPONENT_REGISTRY_PROMPT}
       { responseMimeType: 'application/json', temperature: 0.2 },
       (rawText) => {
         const parsedJson = extractJsonObject(rawText) as Record<string, unknown>;
+        if (Array.isArray(parsedJson.components)) {
+          parsedJson.components = parsedJson.components.map((comp) => {
+            if (!comp || typeof comp !== 'object') return comp;
+            const c = comp as Record<string, unknown>;
+            if (Array.isArray(c.options)) {
+              c.options = c.options.map((opt, idx) => {
+                if (!opt || typeof opt !== 'object') return opt;
+                const o = opt as Record<string, unknown>;
+                if (typeof o.id !== 'string' || !o.id.trim()) {
+                  const fallbackId =
+                    typeof o.label === 'string' && o.label.trim()
+                      ? o.label
+                          .trim()
+                          .toLowerCase()
+                          .replace(/[^a-z0-9]+/g, '_')
+                          .replace(/^_|_$/g, '') || `opt_${idx + 1}`
+                      : `opt_${idx + 1}`;
+                  return { ...o, id: fallbackId };
+                }
+                return o;
+              });
+            }
+            return c;
+          });
+        }
         return AiAnalysisResponseSchema.parse({
           ...parsedJson,
           source: 'gemini',

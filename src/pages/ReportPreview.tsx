@@ -1,18 +1,46 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ReporterHeader } from '../components/ReporterHeader';
+import { useNotifications } from '../context/NotificationContext';
 import { useReportDraft } from '../context/ReportContext';
 import { createIncidentApi } from '../lib/api';
 import { formatShortDateTime } from '../lib/voiceAndGeo';
 
+import type { UrgencyLevel } from '../../shared/schemas';
+
 type FieldKey = 'title' | 'category' | 'summary';
+
+function urgencyToSeverityLabel(urgency?: UrgencyLevel): string {
+  switch (urgency) {
+    case 'Low':
+      return 'Low — Routine Follow-up';
+    case 'High':
+      return 'High — Immediate Safety Risk';
+    case 'Critical':
+      return 'Critical — Urgent Attention';
+    case 'Medium':
+    default:
+      return 'Medium — Standard Review';
+  }
+}
+
+function severityLabelToUrgency(label: string, fallback: UrgencyLevel): UrgencyLevel {
+  const lower = label.toLowerCase();
+  if (lower.startsWith('critical')) return 'Critical';
+  if (lower.startsWith('high')) return 'High';
+  if (lower.startsWith('low')) return 'Low';
+  if (lower.startsWith('medium')) return 'Medium';
+  return fallback;
+}
 
 export function ReportPreview() {
   const navigate = useNavigate();
+  const { notify } = useNotifications();
   const {
     draft,
+    setLocation: setDraftLocation,
     setAdditionalDetails,
-    setSubmittedIncident,
+    resetDraft,
     rememberSubmittedCode,
     removeAttachment,
   } = useReportDraft();
@@ -42,17 +70,30 @@ export function ReportPreview() {
       draft.description ||
       '',
   );
+  const locationComponentAnswer = draft.analysis?.components
+    .filter((c) => c.type === 'location_confirmation')
+    .map((c) => draft.answers[c.id])
+    .find((v): v is string => typeof v === 'string' && v.trim().length > 0);
+
+  const datetimeComponentAnswer = draft.analysis?.components
+    .filter((c) => c.type === 'datetime')
+    .map((c) => draft.answers[c.id])
+    .find((v): v is string => typeof v === 'string' && v.trim().length > 0);
+
   const [location, setLocation] = useState(
-    draft.structuredReport?.location ||
-      draft.location ||
-      String(draft.answers.location || ''),
+    draft.structuredReport?.location?.trim() ||
+      draft.location.trim() ||
+      locationComponentAnswer?.trim() ||
+      (typeof draft.answers.location === 'string' ? draft.answers.location.trim() : '') ||
+      '',
   );
   const [occurredAt, setOccurredAt] = useState(
     draft.structuredReport?.occurredAt ||
+      datetimeComponentAnswer ||
       String(draft.answers.occurred_at || new Date().toISOString()),
   );
   const [severityLabel, setSeverityLabel] = useState(
-    draft.structuredReport?.severityLabel || 'Medium — Standard Review',
+    draft.structuredReport?.severityLabel || urgencyToSeverityLabel(draft.analysis?.urgency),
   );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -89,6 +130,10 @@ export function ReportPreview() {
 
     setSubmitting(true);
     try {
+      const resolvedUrgency = severityLabelToUrgency(
+        severityLabel,
+        draft.structuredReport?.urgency || draft.analysis?.urgency || 'Medium',
+      );
       const created = await createIncidentApi({
         title: title.trim(),
         category: category.trim(),
@@ -96,7 +141,7 @@ export function ReportPreview() {
         aiSummary: summary.trim(),
         location: location.trim(),
         occurredAt: occurredAt.trim(),
-        urgency: draft.structuredReport?.urgency || draft.analysis?.urgency || 'Medium',
+        urgency: resolvedUrgency,
         severityLabel: severityLabel.trim(),
         additionalDetails: draft.additionalDetails.trim(),
         answers: draft.answers,
@@ -104,11 +149,26 @@ export function ReportPreview() {
         aiSource: hasAiOutput ? 'gemini' : 'manual',
       });
 
-      setSubmittedIncident(created);
       rememberSubmittedCode(created.trackingCode);
-      navigate(`/report/success/${created.trackingCode}`);
+      resetDraft();
+      notify({
+        type: 'SUCCESS',
+        title: 'Report Recorded',
+        message: `Tracking reference ${created.trackingCode} saved.`,
+        dedupKey: `submit:${created.trackingCode}`,
+      });
+      navigate(`/report/success/${created.trackingCode}`, {
+        state: { incident: created },
+      });
     } catch (err) {
-      setError((err as Error).message || 'Failed to submit report.');
+      const msg = (err as Error).message || 'Failed to submit report.';
+      setError(msg);
+      notify({
+        type: 'WARNING',
+        title: 'Submission Failed',
+        message: msg,
+        dedupKey: `submit_err:${msg}`,
+      });
     } finally {
       setSubmitting(false);
     }
@@ -394,7 +454,10 @@ export function ReportPreview() {
                 <input
                   type="text"
                   value={location}
-                  onChange={(e) => setLocation(e.target.value)}
+                  onChange={(e) => {
+                    setLocation(e.target.value);
+                    setDraftLocation(e.target.value);
+                  }}
                   placeholder="Optional location"
                   className="px-2.5 py-1.5 rounded-md bg-surface border border-primary text-body-md text-deep-navy focus:outline-none"
                 />

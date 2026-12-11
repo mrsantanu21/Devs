@@ -1,4 +1,5 @@
 import { Link } from 'react-router-dom';
+import { ThemeToggle } from './ThemeToggle';
 
 interface ReporterHeaderProps {
   activeTab: 'report' | 'my-reports' | 'track' | 'none';
@@ -57,6 +58,7 @@ export function ReporterHeader({
         </nav>
 
         <div className="flex items-center gap-2.5">
+          <ThemeToggle variant="surface" />
           {showCoordinatorLink && (
             <Link
               to="/coordinator"

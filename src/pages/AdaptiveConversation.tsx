@@ -67,6 +67,7 @@ export function AdaptiveConversation() {
     setDescription,
     setAnalysis,
     setAnswer,
+    clearAnswers,
     addAttachment,
     removeAttachment,
     setStructuredReport,
@@ -102,6 +103,7 @@ export function AdaptiveConversation() {
     setError(null);
     setCanManualFallback(false);
     setActiveScenario(scenario.key);
+    clearAnswers();
     setDescription(scenario.prompt);
     setLoadingAnalysis(true);
     try {
@@ -119,13 +121,34 @@ export function AdaptiveConversation() {
     }
   };
 
-  const handleCategoryOverride = (newCategory: string) => {
-    if (!draft.analysis) return;
-    setAnalysis({
-      ...draft.analysis,
-      category: newCategory,
-    });
+  const handleCategoryOverride = async (newCategory: string) => {
     setDrawerOpen(false);
+    setError(null);
+    setCanManualFallback(false);
+
+    const trimmedDesc = draft.description.trim();
+    if (trimmedDesc.length < 3) {
+      setError('Please enter a problem description before switching category.');
+      return;
+    }
+
+    setLoadingAnalysis(true);
+    try {
+      const res = await analyzeProblemApi({
+        description: trimmedDesc,
+        location: draft.location.trim() || undefined,
+        attachmentIds: draft.attachments.map((a) => a.id),
+        categoryOverride: newCategory,
+      });
+      setAnalysis(res);
+    } catch (err) {
+      const apiErr = err as ApiError;
+      setAnalysis(null);
+      setError(apiErr.message || 'Unable to regenerate adaptive UI for this category.');
+      setCanManualFallback(Boolean(apiErr.manualFallbackAvailable || apiErr.status >= 500));
+    } finally {
+      setLoadingAnalysis(false);
+    }
   };
 
   const handleProceedToPreview = async () => {
@@ -379,16 +402,40 @@ export function AdaptiveConversation() {
                       </div>
                     )}
 
-                    {analysis && analysis.observedFromImage.length > 0 && (
-                      <div className="p-3 rounded-lg bg-background border border-border text-body-sm">
-                        <span className="text-label-md text-deep-navy block mb-1">
-                          Observable details from attached photo(s):
+                    {analysis && draft.attachments.some((a) => a.isImage) && (
+                      <div className="p-3 rounded-lg bg-background border border-border text-body-sm flex flex-col gap-1.5">
+                        <span className="text-label-md text-deep-navy block">
+                          {analysis.observedFromImage.length > 0
+                            ? 'Observable details from attached photo(s):'
+                            : 'Visual evidence inspection:'}
                         </span>
-                        <ul className="list-disc pl-5 text-secondary-text space-y-0.5">
-                          {analysis.observedFromImage.map((obs, idx) => (
-                            <li key={idx}>{obs}</li>
-                          ))}
-                        </ul>
+                        {analysis.evidenceSummary && (
+                          <p className="text-primary-text">{analysis.evidenceSummary}</p>
+                        )}
+                        {analysis.observedFromImage.length > 0 ? (
+                          <ul className="list-disc pl-5 text-secondary-text space-y-0.5">
+                            {analysis.observedFromImage.map((obs, idx) => (
+                              <li key={idx}>{obs}</li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <p className="text-secondary-text">
+                            Gemini inspected the attached photo(s) but could not identify specific
+                            visual details. Please confirm or describe what is shown below.
+                          </p>
+                        )}
+                        {analysis.visibleHazards.length > 0 && (
+                          <div className="pt-1">
+                            <span className="text-label-sm text-danger font-semibold block">
+                              Potential visible hazards:
+                            </span>
+                            <ul className="list-disc pl-5 text-danger space-y-0.5">
+                              {analysis.visibleHazards.map((hazard, idx) => (
+                                <li key={idx}>{hazard}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
                       </div>
                     )}
 
@@ -444,7 +491,7 @@ export function AdaptiveConversation() {
                           key={comp.id}
                           component={comp}
                           value={draft.answers[comp.id]}
-                          onChange={(val) => setAnswer(comp.id, val)}
+                          onChange={(val) => setAnswer(comp.id, val, comp.type)}
                           attachments={draft.attachments}
                           onAddAttachment={addAttachment}
                           onRemoveAttachment={removeAttachment}

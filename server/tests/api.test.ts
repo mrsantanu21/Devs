@@ -105,6 +105,18 @@ test('Record real failure handling, authorization, attachments, and SQLite persi
     attachmentId = att.id;
     assert.equal(att.isImage, true);
     assert.equal(att.url, `/api/attachments/${att.id}`);
+
+    // Corrupted / disguised PNG (plain text with image/png MIME) -> 400
+    const corruptForm = new FormData();
+    corruptForm.append('file', new Blob(['not-a-real-png'], { type: 'image/png' }), 'corrupt.png');
+    const corruptRes = await fetch(`${srv.baseUrl}/api/uploads`, { method: 'POST', body: corruptForm });
+    assert.equal(corruptRes.status, 400);
+
+    // Empty image file -> 400
+    const emptyForm = new FormData();
+    emptyForm.append('file', new Blob([], { type: 'image/jpeg' }), 'empty.jpg');
+    const emptyRes = await fetch(`${srv.baseUrl}/api/uploads`, { method: 'POST', body: emptyForm });
+    assert.equal(emptyRes.status, 400);
   });
 
   await t.test('Manual submission, attachment authorization, coordinator auth, and unknown code 404', async () => {
@@ -462,5 +474,92 @@ test('Secure Report Deletion & Permanent Review-Lock lifecycle', async (t) => {
     } finally {
       await emptySrv.close(true);
     }
+  });
+
+  await t.test('Only coordinator can update global sound settings for all users', async () => {
+    const initialRes = await fetch(`${srv.baseUrl}/api/settings/sound`);
+    assert.equal(initialRes.status, 200);
+    const initialBody = (await initialRes.json()) as { enabled: boolean; volume: number };
+    assert.equal(initialBody.enabled, true);
+    assert.equal(initialBody.volume, 40);
+
+    const payload = {
+      enabled: true,
+      volume: 75,
+      events: {
+        SUCCESS: true,
+        NEW_REPORT: false,
+        STATUS_UPDATE: true,
+        WARNING: true,
+      },
+    };
+
+    // Guest / unauthenticated update -> 401
+    const guestPut = await fetch(`${srv.baseUrl}/api/settings/sound`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    assert.equal(guestPut.status, 401);
+
+    // Coordinator update -> 200 and persisted for all users
+    const coordPut = await fetch(`${srv.baseUrl}/api/settings/sound`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Coordinator-Code': coordCode,
+      },
+      body: JSON.stringify(payload),
+    });
+    assert.equal(coordPut.status, 200);
+    const updatedBody = (await coordPut.json()) as typeof payload;
+    assert.equal(updatedBody.volume, 75);
+    assert.equal(updatedBody.events.NEW_REPORT, false);
+
+    // Public GET now reflects coordinator's global setting
+    const publicGet = await fetch(`${srv.baseUrl}/api/settings/sound`);
+    assert.equal(publicGet.status, 200);
+    const publicBody = (await publicGet.json()) as typeof payload;
+    assert.equal(publicBody.volume, 75);
+    assert.equal(publicBody.events.NEW_REPORT, false);
+  });
+
+  await t.test('Coordinator can delete any report including review-locked reports with attachments', async () => {
+    const att = await uploadSampleImage('coord-del.png');
+    const report = await createSampleReport('Coordinator Delete Test', [att.id]);
+
+    // Move to Under Review so reporter self-delete is locked
+    const upd = await fetch(`${srv.baseUrl}/api/incidents/${report.id}/status`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Coordinator-Code': coordCode,
+      },
+      body: JSON.stringify({ status: 'Under Review' }),
+    });
+    assert.equal(upd.status, 200);
+
+    // Reporter delete is blocked with 409
+    const repDel = await fetch(`${srv.baseUrl}/api/incidents/${report.id}`, {
+      method: 'DELETE',
+      headers: { 'X-Tracking-Code': report.trackingCode },
+    });
+    assert.equal(repDel.status, 409);
+
+    // Coordinator delete succeeds with 200
+    const coordDel = await fetch(`${srv.baseUrl}/api/incidents/${report.id}`, {
+      method: 'DELETE',
+      headers: { 'X-Coordinator-Code': coordCode },
+    });
+    assert.equal(coordDel.status, 200);
+    const delBody = (await coordDel.json()) as { ok: boolean; deletedId: string };
+    assert.equal(delBody.ok, true);
+    assert.equal(delBody.deletedId, report.id);
+
+    // Report and attachment are gone
+    const lookup = await fetch(`${srv.baseUrl}/api/incidents/${report.trackingCode}`);
+    assert.equal(lookup.status, 404);
+    const attRow = srv.db.prepare('SELECT 1 FROM attachments WHERE id = ?').get(att.id);
+    assert.equal(attRow, undefined);
   });
 });

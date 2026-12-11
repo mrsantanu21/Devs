@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ReporterHeader } from '../components/ReporterHeader';
+import { useNotifications } from '../context/NotificationContext';
 import { useReportDraft } from '../context/ReportContext';
 import {
   ApiError,
@@ -8,10 +9,12 @@ import {
   structureReportApi,
   uploadFileApi,
 } from '../lib/api';
+import { validateUploadSelection } from '../lib/uploadValidation';
 import { createVoiceCapture, detectBrowserLocation } from '../lib/voiceAndGeo';
 
 export function RapidEvidenceReporting() {
   const navigate = useNavigate();
+  const { notify } = useNotifications();
   const {
     draft,
     setDescription,
@@ -35,6 +38,8 @@ export function RapidEvidenceReporting() {
   const [listening, setListening] = useState(false);
   const [showLocationBox, setShowLocationBox] = useState(Boolean(draft.location));
   const [locating, setLocating] = useState(false);
+  const [gpsNotice, setGpsNotice] = useState<string | null>(null);
+  const [pendingGpsLocation, setPendingGpsLocation] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [processing, setProcessing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -44,14 +49,32 @@ export function RapidEvidenceReporting() {
     if (!files || files.length === 0) return;
     setError(null);
     setCanManualFallback(false);
+
+    const { validFiles, warnings } = validateUploadSelection(files, draft.attachments, true);
+    if (warnings.length > 0) {
+      setError(warnings[0]);
+    }
+    if (validFiles.length === 0) {
+      if (cameraInputRef.current) cameraInputRef.current.value = '';
+      if (uploadInputRef.current) uploadInputRef.current.value = '';
+      return;
+    }
+
     setUploading(true);
     try {
-      for (const file of Array.from(files)) {
+      for (const file of validFiles) {
         const uploaded = await uploadFileApi(file);
         addAttachment(uploaded);
       }
     } catch (err) {
-      setError((err as Error).message);
+      const msg = (err as Error).message;
+      setError(msg);
+      notify({
+        type: 'WARNING',
+        title: 'Upload Failed',
+        message: msg,
+        dedupKey: `rapid_upload_err:${msg}`,
+      });
     } finally {
       setUploading(false);
       if (cameraInputRef.current) cameraInputRef.current.value = '';
@@ -79,17 +102,21 @@ export function RapidEvidenceReporting() {
     );
   };
 
-  const handleLocationClick = async () => {
-    if (showLocationBox && draft.location) {
-      setShowLocationBox((v) => !v);
-      return;
-    }
+  const handleDetectGps = async () => {
     setError(null);
+    setGpsNotice(null);
+    setPendingGpsLocation(null);
     setLocating(true);
     try {
       const detected = await detectBrowserLocation();
-      setLocation(detected);
-      setShowLocationBox(true);
+      if (draft.location.trim() && draft.location.trim() !== detected) {
+        setPendingGpsLocation(detected);
+        setShowLocationBox(true);
+      } else {
+        setLocation(detected);
+        setShowLocationBox(true);
+        setGpsNotice(`GPS location detected: ${detected}`);
+      }
     } catch (err) {
       setError((err as Error).message);
       setShowLocationBox(true);
@@ -136,8 +163,15 @@ export function RapidEvidenceReporting() {
       navigate('/report/preview');
     } catch (err) {
       const apiErr = err as ApiError;
-      setError(apiErr.message || 'Unable to reach AI analysis service.');
+      const msg = apiErr.message || 'Unable to reach AI analysis service.';
+      setError(msg);
       setCanManualFallback(Boolean(apiErr.manualFallbackAvailable || apiErr.status >= 500));
+      notify({
+        type: 'WARNING',
+        title: 'AI Analysis Unavailable',
+        message: msg,
+        dedupKey: `rapid_ai_err:${apiErr.code || msg}`,
+      });
     } finally {
       setProcessing(false);
     }
@@ -261,10 +295,10 @@ export function RapidEvidenceReporting() {
                   </div>
                   <div className="flex flex-col gap-0.5">
                     <span className="text-title-md font-semibold text-deep-navy">
-                      Upload Photo / Video
+                      Upload Photo
                     </span>
                     <span className="text-body-sm text-secondary-text">
-                      Select media from device (JPG, PNG, WEBP)
+                      Select image(s) from device (JPG, PNG, WEBP)
                     </span>
                   </div>
                 </button>
@@ -374,9 +408,8 @@ export function RapidEvidenceReporting() {
                   <button
                     id="quick-loc"
                     type="button"
-                    disabled={locating}
-                    aria-pressed={Boolean(draft.location)}
-                    onClick={handleLocationClick}
+                    aria-pressed={showLocationBox || Boolean(draft.location)}
+                    onClick={() => setShowLocationBox((v) => !v)}
                     className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-lg border text-label-md whitespace-nowrap shrink-0 transition-colors ${
                       draft.location
                         ? 'bg-light-blue border-primary text-on-light-blue font-semibold'
@@ -386,31 +419,88 @@ export function RapidEvidenceReporting() {
                     <span className="material-symbols-outlined text-[16px] text-primary" aria-hidden="true">
                       location_on
                     </span>
-                    <span>{locating ? 'Locating...' : draft.location || 'Add Location'}</span>
+                    <span>{draft.location || 'Add Location'}</span>
+                  </button>
+                  <button
+                    id="quick-gps"
+                    type="button"
+                    disabled={locating}
+                    onClick={handleDetectGps}
+                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-lg bg-light-blue text-on-light-blue border border-primary/30 hover:bg-primary hover:text-on-primary text-label-md font-semibold whitespace-nowrap shrink-0 transition-colors disabled:opacity-60"
+                  >
+                    <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+                      my_location
+                    </span>
+                    <span>{locating ? 'Detecting GPS...' : 'Use GPS'}</span>
                   </button>
                 </div>
 
                 {showLocationBox && (
-                  <div className="flex items-center gap-2 pt-1">
-                    <input
-                      type="text"
-                      value={draft.location}
-                      onChange={(e) => setLocation(e.target.value)}
-                      placeholder="Type street or landmark (optional)..."
-                      aria-label="Manual location"
-                      className="flex-1 px-3 py-1.5 rounded-md bg-background border border-border-strong text-body-sm text-primary-text focus:border-primary focus:outline-none"
-                    />
-                    {draft.location && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setLocation('');
-                          setShowLocationBox(false);
+                  <div className="flex flex-col gap-2 pt-1">
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={draft.location}
+                        onChange={(e) => {
+                          setGpsNotice(null);
+                          setPendingGpsLocation(null);
+                          setLocation(e.target.value);
                         }}
-                        className="text-label-md text-secondary-text hover:text-danger"
+                        placeholder="Type street or landmark (optional)..."
+                        aria-label="Manual location"
+                        className="flex-1 px-3 py-1.5 rounded-md bg-background border border-border-strong text-body-sm text-primary-text focus:border-primary focus:outline-none"
+                      />
+                      {draft.location && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setLocation('');
+                            setGpsNotice(null);
+                            setPendingGpsLocation(null);
+                            setShowLocationBox(false);
+                          }}
+                          className="text-label-md text-secondary-text hover:text-danger"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+
+                    {pendingGpsLocation && (
+                      <div
+                        role="status"
+                        className="p-2.5 rounded-lg bg-light-blue/60 border border-primary/30 text-body-sm flex flex-wrap items-center justify-between gap-2"
                       >
-                        Clear
-                      </button>
+                        <span className="text-deep-navy">
+                          Detected GPS: <strong className="font-mono">{pendingGpsLocation}</strong>
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setLocation(pendingGpsLocation);
+                              setGpsNotice(`GPS location accepted: ${pendingGpsLocation}`);
+                              setPendingGpsLocation(null);
+                            }}
+                            className="px-2.5 py-1 rounded-md bg-primary text-on-primary text-label-sm font-semibold hover:bg-deep-navy"
+                          >
+                            Use Detected Location
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPendingGpsLocation(null)}
+                            className="px-2.5 py-1 rounded-md bg-surface border border-border-strong text-label-sm text-secondary-text hover:text-deep-navy"
+                          >
+                            Keep Current
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {gpsNotice && !pendingGpsLocation && (
+                      <p role="status" className="text-body-sm text-on-success-bg">
+                        {gpsNotice}
+                      </p>
                     )}
                   </div>
                 )}

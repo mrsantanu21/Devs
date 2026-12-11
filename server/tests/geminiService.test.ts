@@ -500,4 +500,143 @@ test('GeminiService reliability, retries, error classification, circuit breaker,
     const preserved = classifyProviderError(classifiedNet);
     assert.equal(preserved.attempts, 3);
   });
+
+  await t.test('19. analyzeIncident passes categoryOverride to Gemini and returns validated components', async () => {
+    let seenPrompt = '';
+    const svc = new GeminiService({
+      apiKey: 'AIzaTestFakeKey0000000000000',
+      retryPolicy: FAST_RETRY,
+      logger: () => {},
+      clientFactory: () => ({
+        models: {
+          generateContent: async (params) => {
+            seenPrompt = typeof params.contents === 'string' ? params.contents : '';
+            return {
+              text: JSON.stringify({
+                category: 'Health & Environment',
+                urgency: 'High',
+                assistantReply: 'Tailored to Health & Environment.',
+                observedFromImage: [],
+                uncertainties: ['Exposure duration'],
+                safetyNotice: {
+                  severity: 'danger',
+                  title: 'Health Notice',
+                  body: 'Record does not provide medical diagnoses.',
+                },
+                suggestedTitle: 'Chemical Odor Health Concern',
+                suggestedSummary: 'Reported chemical odor causing dizziness.',
+                detectedLocation: 'East Block',
+                components: [
+                  {
+                    id: 'location_confirmation',
+                    type: 'location_confirmation',
+                    registryName: 'LocationConfirmationCard',
+                    question: 'Confirm affected building',
+                    optional: false,
+                  },
+                ],
+              }),
+            };
+          },
+        },
+      }),
+    });
+
+    const out = await svc.analyzeIncident({
+      description: 'Strange smell near east block',
+      categoryOverride: 'Health & Environment',
+      uploadsDir: '.',
+    });
+
+    assert.equal(seenPrompt.includes('Health & Environment'), true);
+    assert.equal(out.category, 'Health & Environment');
+    assert.equal(out.components[0]?.id, 'location_confirmation');
+  });
+
+  await t.test('20. analyzeIncident forwards multiple images as inlineData and handles empty observations + visibleHazards', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'record-multi-img-'));
+    const img1 = 'img1.png';
+    const img2 = 'img2.jpg';
+    fs.writeFileSync(path.join(tmpDir, img1), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    fs.writeFileSync(path.join(tmpDir, img2), Buffer.from([0xff, 0xd8, 0xff, 0xe0]));
+
+    let capturedParts: unknown[] = [];
+    try {
+      const svc = new GeminiService({
+        apiKey: 'AIzaTestFakeKey0000000000000',
+        retryPolicy: FAST_RETRY,
+        logger: () => {},
+        clientFactory: () => ({
+          models: {
+            generateContent: async (params) => {
+              capturedParts = Array.isArray(params.contents) ? params.contents : [params.contents];
+              return {
+                text: JSON.stringify({
+                  category: 'Road Safety',
+                  urgency: 'High',
+                  assistantReply: 'Analyzed two attached images.',
+                  observedFromImage: [],
+                  visibleHazards: ['Potential roadway obstruction'],
+                  evidenceSummary: 'Two images were inspected; details remain unclear.',
+                  uncertainties: ['Image resolution is low'],
+                  safetyNotice: null,
+                  suggestedTitle: 'Road Obstruction Report',
+                  suggestedSummary: 'Reported road obstruction with two attached photos.',
+                  detectedLocation: '',
+                  components: [
+                    {
+                      id: 'lane_status',
+                      type: 'single_choice_chips',
+                      registryName: 'SingleChoiceChips',
+                      question: 'Is the lane blocked?',
+                      optional: false,
+                      options: [
+                        { id: 'yes', label: 'Yes' },
+                        { id: 'no', label: 'No' },
+                      ],
+                    },
+                  ],
+                }),
+              };
+            },
+          },
+        }),
+      });
+
+      const res = await svc.analyzeIncident({
+        description: 'Blocked road with two photos',
+        uploadsDir: tmpDir,
+        attachments: [
+          {
+            id: 'att-1',
+            incidentId: null,
+            originalName: img1,
+            storedFilename: img1,
+            mimeType: 'image/png',
+            sizeBytes: 8,
+            isImage: true,
+            createdAt: new Date().toISOString(),
+          },
+          {
+            id: 'att-2',
+            incidentId: null,
+            originalName: img2,
+            storedFilename: img2,
+            mimeType: 'image/jpeg',
+            sizeBytes: 4,
+            isImage: true,
+            createdAt: new Date().toISOString(),
+          },
+        ],
+      });
+
+      // 1 text prompt + 2 inlineData image parts
+      assert.equal(capturedParts.length, 3);
+      assert.deepEqual(res.observedFromImage, []);
+      assert.deepEqual(res.visibleHazards, ['Potential roadway obstruction']);
+      assert.equal(res.evidenceSummary, 'Two images were inspected; details remain unclear.');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

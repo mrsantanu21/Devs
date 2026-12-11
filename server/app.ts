@@ -10,18 +10,22 @@ import {
   AiAnalyzeRequestSchema,
   AiStructureRequestSchema,
   CreateIncidentRequestSchema,
+  SoundPreferencesSchema,
   UpdateIncidentStatusRequestSchema,
 } from '../shared/schemas.js';
 import {
   addInternalNote,
   createIncident,
+  deleteIncidentByCoordinator,
   deleteIncidentByReporter,
   getAttachmentById,
   getAttachmentsByIds,
   getIncidentByIdOrCode,
+  getSoundPreferences,
   listIncidents,
   saveAttachmentRecord,
   updateIncidentStatus,
+  updateSoundPreferences,
 } from './db.js';
 import { AiServiceError, analyzeProblem, structureReport } from './ai.js';
 import { defaultGeminiService } from './services/geminiService.js';
@@ -42,6 +46,49 @@ const ALLOWED_DOC_MIME = new Set([
 ]);
 
 const MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024; // 5 MB
+
+function validateImageContent(filePath: string, mimeType: string): boolean {
+  try {
+    const stat = fs.statSync(filePath);
+    if (stat.size <= 0) return false;
+    const fd = fs.openSync(filePath, 'r');
+    const buf = Buffer.alloc(12);
+    const bytesRead = fs.readSync(fd, buf, 0, 12, 0);
+    fs.closeSync(fd);
+
+    if (mimeType === 'image/jpeg') {
+      return bytesRead >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+    }
+    if (mimeType === 'image/png') {
+      return (
+        bytesRead >= 8 &&
+        buf[0] === 0x89 &&
+        buf[1] === 0x50 &&
+        buf[2] === 0x4e &&
+        buf[3] === 0x47 &&
+        buf[4] === 0x0d &&
+        buf[5] === 0x0a &&
+        buf[6] === 0x1a &&
+        buf[7] === 0x0a
+      );
+    }
+    if (mimeType === 'image/webp') {
+      return (
+        bytesRead >= 12 &&
+        buf.toString('ascii', 0, 4) === 'RIFF' &&
+        buf.toString('ascii', 8, 12) === 'WEBP'
+      );
+    }
+    if (mimeType === 'image/gif') {
+      if (bytesRead < 6) return false;
+      const sig = buf.toString('ascii', 0, 6);
+      return sig === 'GIF87a' || sig === 'GIF89a';
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export function getCoordinatorAccessCode(): string {
   return process.env.COORDINATOR_ACCESS_CODE?.trim() || 'RECORD-COORD-2026';
@@ -129,6 +176,23 @@ export function createApp(options: {
     res.json({ ok: true });
   });
 
+  app.get('/api/settings/sound', (_req, res) => {
+    res.json(getSoundPreferences(db));
+  });
+
+  app.put('/api/settings/sound', requireCoordinatorAuth, (req, res) => {
+    const parsed = SoundPreferencesSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'Invalid sound preferences payload',
+        details: parsed.error.flatten(),
+      });
+      return;
+    }
+    const saved = updateSoundPreferences(db, parsed.data);
+    res.json(saved);
+  });
+
   app.post('/api/ai/analyze', async (req, res) => {
     const parsed = AiAnalyzeRequestSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -146,6 +210,7 @@ export function createApp(options: {
         location: parsed.data.location,
         attachments,
         uploadsDir,
+        categoryOverride: parsed.data.categoryOverride,
       });
       res.json(analysis);
     } catch (err) {
@@ -226,6 +291,31 @@ export function createApp(options: {
         return;
       }
 
+      if (req.file.size <= 0) {
+        try {
+          (unlinkFile ?? fs.unlinkSync)(req.file.path);
+        } catch {
+          // ignore cleanup error
+        }
+        res.status(400).json({ error: 'Uploaded file is empty.' });
+        return;
+      }
+
+      if (
+        ALLOWED_IMAGE_MIME.has(req.file.mimetype) &&
+        !validateImageContent(req.file.path, req.file.mimetype)
+      ) {
+        try {
+          (unlinkFile ?? fs.unlinkSync)(req.file.path);
+        } catch {
+          // ignore cleanup error
+        }
+        res.status(400).json({
+          error: 'Uploaded image appears corrupted or does not match its declared format.',
+        });
+        return;
+      }
+
       const id = `att-${crypto.randomUUID()}`;
       try {
         const attachment = saveAttachmentRecord(db, {
@@ -238,6 +328,13 @@ export function createApp(options: {
         });
         res.status(201).json(attachment);
       } catch (dbErr) {
+        try {
+          if (req.file?.path && fs.existsSync(req.file.path)) {
+            (unlinkFile ?? fs.unlinkSync)(req.file.path);
+          }
+        } catch {
+          // Best-effort cleanup of orphaned upload
+        }
         console.error('[POST /api/uploads]', dbErr);
         res.status(500).json({ error: 'Failed to store attachment metadata.' });
       }
@@ -417,23 +514,20 @@ export function createApp(options: {
           ? req.query.trackingCode
           : undefined;
 
+    const coordinatorAuthorized = isCoordinatorAuthorized(req);
     const trackingCode = (headerCode || bodyCode || queryCode || '').trim();
-    if (!trackingCode) {
+    if (!coordinatorAuthorized && !trackingCode) {
       res.status(401).json({
-        error: 'Tracking code authorization is required to delete a report.',
+        error: 'Tracking code or coordinator authorization is required to delete a report.',
         code: 'UNAUTHORIZED',
       });
       return;
     }
 
     try {
-      const result = deleteIncidentByReporter(
-        db,
-        idParam,
-        trackingCode,
-        uploadsDir,
-        unlinkFile,
-      );
+      const result = coordinatorAuthorized
+        ? deleteIncidentByCoordinator(db, idParam, uploadsDir, unlinkFile)
+        : deleteIncidentByReporter(db, idParam, trackingCode, uploadsDir, unlinkFile);
 
       if (result.outcome === 'not_found') {
         res.status(404).json({ error: 'Report not found.' });

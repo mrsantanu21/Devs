@@ -14,6 +14,7 @@ export async function analyzeProblem(input: {
   location?: string;
   attachments?: StoredAttachmentRow[];
   uploadsDir: string;
+  categoryOverride?: string;
 }): Promise<AiAnalysisResponse> {
   return defaultGeminiService.analyzeIncident(input);
 }

@@ -3,6 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { EmptyState } from '../components/EmptyState';
 import { ReporterHeader } from '../components/ReporterHeader';
 import { StatusBadge } from '../components/StatusBadge';
+import { useNotifications } from '../context/NotificationContext';
 import { useReportDraft } from '../context/ReportContext';
 import { ApiError, deleteIncidentApi, getIncidentApi } from '../lib/api';
 import { formatRelativeTime, formatShortDate, formatTimeOnly } from '../lib/voiceAndGeo';
@@ -43,6 +44,7 @@ const STATUS_STEPS: Array<{
 export function ReportTracking() {
   const { code } = useParams<{ code: string }>();
   const navigate = useNavigate();
+  const { notify } = useNotifications();
   const { myReportCodes, forgetSubmittedCode, setFlashNotice } = useReportDraft();
 
   const [query, setQuery] = useState(code || myReportCodes[0] || '');
@@ -438,11 +440,25 @@ export function ReportTracking() {
                     await deleteIncidentApi(incident.id, incident.trackingCode);
                     forgetSubmittedCode(incident.trackingCode);
                     setFlashNotice('Report deleted successfully.');
+                    notify({
+                      type: 'SUCCESS',
+                      title: 'Report Deleted',
+                      message: `Report ${incident.trackingCode} was permanently deleted.`,
+                      dedupKey: `delete:${incident.trackingCode}`,
+                      silent: true,
+                    });
                     setShowDeleteDialog(false);
                     navigate('/');
                   } catch (err) {
                     const apiErr = err as ApiError;
-                    setDeleteError(apiErr.message || 'Failed to delete report.');
+                    const msg = apiErr.message || 'Failed to delete report.';
+                    setDeleteError(msg);
+                    notify({
+                      type: 'WARNING',
+                      title: 'Deletion Failed',
+                      message: msg,
+                      dedupKey: `delete_err:${incident.trackingCode}:${msg}`,
+                    });
                     if (apiErr.status === 409) {
                       await loadIncident(incident.trackingCode);
                     }
