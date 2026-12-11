@@ -1,6 +1,7 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { AdaptiveComponent, UploadedAttachment } from '../../shared/schemas';
 import { uploadFileApi } from '../lib/api';
+import { validateUploadSelection } from '../lib/uploadValidation';
 import { createVoiceCapture, detectBrowserLocation } from '../lib/voiceAndGeo';
 
 interface AdaptiveComponentProps {
@@ -19,21 +20,34 @@ function LocationConfirmationCard({
 }: AdaptiveComponentProps) {
   const [locating, setLocating] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
+  const [pendingGps, setPendingGps] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const strVal = typeof value === 'string' ? value : String(component.defaultValue ?? '');
 
-  const handleDetect = async () => {
+  const handleConfirmLocation = () => {
     setError(null);
-    if (strVal.trim() && !confirmed) {
-      setConfirmed(true);
-      onChange(strVal.trim());
+    setPendingGps(null);
+    const trimmed = strVal.trim();
+    if (!trimmed) {
+      setError('Please enter a location or use your current location first.');
       return;
     }
+    onChange(trimmed);
+    setConfirmed(true);
+  };
+
+  const handleUseCurrentLocation = async () => {
+    setError(null);
+    setPendingGps(null);
     setLocating(true);
     try {
       const detected = await detectBrowserLocation();
-      onChange(detected);
-      setConfirmed(true);
+      if (strVal.trim() && strVal.trim() !== detected) {
+        setPendingGps(detected);
+      } else {
+        onChange(detected);
+        setConfirmed(true);
+      }
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -53,29 +67,79 @@ function LocationConfirmationCard({
           value={strVal}
           onChange={(e) => {
             setConfirmed(false);
+            setPendingGps(null);
             onChange(e.target.value);
           }}
           placeholder={component.placeholder || 'Street name, intersection, or landmark'}
           aria-label={component.question}
           className="flex-1 px-3.5 py-2.5 rounded-md bg-background border border-border-strong text-body-md text-primary-text focus:border-primary focus:ring-2 focus:ring-primary/20 focus:outline-none"
         />
-        <button
-          type="button"
-          onClick={handleDetect}
-          disabled={locating}
-          className={`inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-md text-label-lg transition-colors ${
-            confirmed
-              ? 'bg-success-bg text-on-success-bg border border-success/30'
-              : 'bg-light-blue text-on-light-blue hover:bg-primary hover:text-on-primary'
-          }`}
-        >
-          <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-            {confirmed ? 'check_circle' : 'my_location'}
-          </span>
-          <span>{locating ? 'Locating...' : confirmed ? 'Pin Confirmed' : 'Confirm Pin'}</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleConfirmLocation}
+            disabled={locating || !strVal.trim()}
+            className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-md text-label-md font-semibold transition-colors disabled:opacity-50 ${
+              confirmed
+                ? 'bg-success-bg text-on-success-bg border border-success/30'
+                : 'bg-primary text-on-primary hover:bg-deep-navy'
+            }`}
+          >
+            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+              check_circle
+            </span>
+            <span>{confirmed ? 'Location Confirmed' : 'Confirm Location'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleUseCurrentLocation}
+            disabled={locating}
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-md bg-light-blue text-on-light-blue border border-primary/30 hover:bg-primary hover:text-on-primary text-label-md font-semibold transition-colors disabled:opacity-60"
+          >
+            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+              my_location
+            </span>
+            <span>{locating ? 'Detecting GPS...' : 'Use My Current Location'}</span>
+          </button>
+        </div>
       </div>
-      {error && <p className="text-body-sm text-danger">{error}</p>}
+
+      {pendingGps && (
+        <div
+          role="status"
+          className="p-3 rounded-lg bg-light-blue/60 border border-primary/30 text-body-sm flex flex-wrap items-center justify-between gap-2"
+        >
+          <span className="text-deep-navy">
+            Detected GPS location: <strong className="font-mono">{pendingGps}</strong>
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                onChange(pendingGps);
+                setPendingGps(null);
+                setConfirmed(true);
+              }}
+              className="px-3 py-1 rounded-md bg-primary text-on-primary text-label-sm font-semibold hover:bg-deep-navy transition-colors"
+            >
+              Use Detected Location
+            </button>
+            <button
+              type="button"
+              onClick={() => setPendingGps(null)}
+              className="px-3 py-1 rounded-md bg-surface border border-border-strong text-label-sm text-secondary-text hover:text-deep-navy"
+            >
+              Keep Current
+            </button>
+          </div>
+        </div>
+      )}
+
+      {error && (
+        <p role="alert" className="text-body-sm text-danger">
+          {error}
+        </p>
+      )}
     </article>
   );
 }
@@ -281,9 +345,18 @@ function FileUploadCard({
   const handleFiles = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
     setError(null);
+    const { validFiles, warnings } = validateUploadSelection(files, attachments, imagesOnly);
+    if (warnings.length > 0) {
+      setError(warnings[0]);
+    }
+    if (validFiles.length === 0) {
+      if (inputRef.current) inputRef.current.value = '';
+      return;
+    }
+
     setUploading(true);
     try {
-      for (const file of Array.from(files)) {
+      for (const file of validFiles) {
         const uploaded = await uploadFileApi(file);
         onAddAttachment(uploaded);
       }
@@ -306,7 +379,11 @@ function FileUploadCard({
         ref={inputRef}
         type="file"
         multiple
-        accept={imagesOnly ? 'image/jpeg,image/png,image/webp,image/gif' : 'image/*,.pdf,.txt,.csv,.doc,.docx'}
+        accept={
+          imagesOnly
+            ? 'image/jpeg,image/png,image/webp,image/gif'
+            : 'image/jpeg,image/png,image/webp,image/gif,.pdf,.txt,.csv,.doc,.docx'
+        }
         className="hidden"
         onChange={(e) => handleFiles(e.target.files)}
       />
@@ -376,6 +453,12 @@ function VoiceInputCard({ component, value, onChange }: AdaptiveComponentProps) 
   const [listening, setListening] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const voiceRef = useRef(createVoiceCapture());
+
+  useEffect(() => {
+    return () => {
+      voiceRef.current.stop();
+    };
+  }, []);
 
   const toggleVoice = () => {
     setError(null);

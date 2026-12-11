@@ -8,23 +8,72 @@ export interface VoiceCaptureController {
   stop: () => void;
 }
 
-export function createVoiceCapture(): VoiceCaptureController {
-  const win = window as unknown as {
-    SpeechRecognition?: new () => SpeechRecognitionLike;
-    webkitSpeechRecognition?: new () => SpeechRecognitionLike;
-  };
+export interface VoiceCaptureEnvironment {
+  SpeechRecognition?: new () => SpeechRecognitionLike;
+  webkitSpeechRecognition?: new () => SpeechRecognitionLike;
+  isSecureContext?: boolean;
+}
+
+export function mapVoiceErrorMessage(errorCode: string): string {
+  switch (errorCode) {
+    case 'not-allowed':
+    case 'service-not-allowed':
+      return 'Microphone permission was denied. Allow microphone access in browser settings.';
+    case 'no-speech':
+      return 'No speech was detected. Please try speaking again.';
+    case 'audio-capture':
+      return 'No working microphone was found. Check your microphone connection.';
+    case 'network':
+      return 'Speech recognition could not connect. Check your internet connection and try again.';
+    default:
+      return 'Voice input encountered an issue. You can type your description instead.';
+  }
+}
+
+export function createVoiceCapture(env?: VoiceCaptureEnvironment): VoiceCaptureController {
+  const win =
+    env ??
+    (typeof window !== 'undefined'
+      ? (window as unknown as VoiceCaptureEnvironment)
+      : {});
   const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
 
   let activeRec: SpeechRecognitionLike | null = null;
 
+  const disposeActive = () => {
+    if (!activeRec) return;
+    const prev = activeRec;
+    activeRec = null;
+    prev.onresult = null;
+    prev.onerror = null;
+    prev.onend = null;
+    try {
+      prev.stop();
+    } catch {
+      // ignore stop errors on already-ended instances
+    }
+  };
+
   return {
     supported: Boolean(SpeechRec),
     start(onTranscript, onError, onEnd) {
-      if (!SpeechRec) {
-        onError('Voice recognition is not supported in this browser. Please type your description.');
+      if (win.isSecureContext === false) {
+        onError(
+          'Microphone access requires a secure connection (HTTPS or localhost). You can type your description instead.',
+        );
         onEnd();
         return;
       }
+
+      if (!SpeechRec) {
+        onError('Voice input is not supported in this browser. You can type instead.');
+        onEnd();
+        return;
+      }
+
+      // Prevent duplicate active recognition sessions
+      disposeActive();
+
       try {
         const rec = new SpeechRec();
         rec.lang = 'en-US';
@@ -35,32 +84,24 @@ export function createVoiceCapture(): VoiceCaptureController {
           if (transcript) onTranscript(transcript);
         };
         rec.onerror = (event) => {
-          onError(
-            event.error === 'not-allowed'
-              ? 'Microphone permission was denied. You can type your description instead.'
-              : `Voice capture error (${event.error}). Please type your description.`,
-          );
+          onError(mapVoiceErrorMessage(event.error));
         };
         rec.onend = () => {
-          activeRec = null;
+          if (activeRec === rec) {
+            activeRec = null;
+          }
           onEnd();
         };
         activeRec = rec;
         rec.start();
       } catch {
-        onError('Unable to start voice capture. Please type your description.');
+        disposeActive();
+        onError('Unable to start voice input. You can type your description instead.');
         onEnd();
       }
     },
     stop() {
-      if (activeRec) {
-        try {
-          activeRec.stop();
-        } catch {
-          // ignore
-        }
-        activeRec = null;
-      }
+      disposeActive();
     },
   };
 }

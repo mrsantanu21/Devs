@@ -10,19 +10,25 @@ import {
   AiAnalyzeRequestSchema,
   AiStructureRequestSchema,
   CreateIncidentRequestSchema,
+  SoundPreferencesSchema,
   UpdateIncidentStatusRequestSchema,
 } from '../shared/schemas.js';
 import {
   addInternalNote,
   createIncident,
+  deleteIncidentByCoordinator,
+  deleteIncidentByReporter,
   getAttachmentById,
   getAttachmentsByIds,
   getIncidentByIdOrCode,
+  getSoundPreferences,
   listIncidents,
   saveAttachmentRecord,
   updateIncidentStatus,
+  updateSoundPreferences,
 } from './db.js';
 import { AiServiceError, analyzeProblem, structureReport } from './ai.js';
+import { defaultGeminiService } from './services/geminiService.js';
 
 const ALLOWED_IMAGE_MIME = new Set([
   'image/jpeg',
@@ -41,12 +47,59 @@ const ALLOWED_DOC_MIME = new Set([
 
 const MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024; // 5 MB
 
+function validateImageContent(filePath: string, mimeType: string): boolean {
+  try {
+    const stat = fs.statSync(filePath);
+    if (stat.size <= 0) return false;
+    const fd = fs.openSync(filePath, 'r');
+    const buf = Buffer.alloc(12);
+    const bytesRead = fs.readSync(fd, buf, 0, 12, 0);
+    fs.closeSync(fd);
+
+    if (mimeType === 'image/jpeg') {
+      return bytesRead >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+    }
+    if (mimeType === 'image/png') {
+      return (
+        bytesRead >= 8 &&
+        buf[0] === 0x89 &&
+        buf[1] === 0x50 &&
+        buf[2] === 0x4e &&
+        buf[3] === 0x47 &&
+        buf[4] === 0x0d &&
+        buf[5] === 0x0a &&
+        buf[6] === 0x1a &&
+        buf[7] === 0x0a
+      );
+    }
+    if (mimeType === 'image/webp') {
+      return (
+        bytesRead >= 12 &&
+        buf.toString('ascii', 0, 4) === 'RIFF' &&
+        buf.toString('ascii', 8, 12) === 'WEBP'
+      );
+    }
+    if (mimeType === 'image/gif') {
+      if (bytesRead < 6) return false;
+      const sig = buf.toString('ascii', 0, 6);
+      return sig === 'GIF87a' || sig === 'GIF89a';
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function getCoordinatorAccessCode(): string {
   return process.env.COORDINATOR_ACCESS_CODE?.trim() || 'RECORD-COORD-2026';
 }
 
-export function createApp(options: { db: DatabaseSync; uploadsDir: string }) {
-  const { db, uploadsDir } = options;
+export function createApp(options: {
+  db: DatabaseSync;
+  uploadsDir: string;
+  unlinkFile?: (filePath: string) => void;
+}) {
+  const { db, uploadsDir, unlinkFile } = options;
 
   if (!fs.existsSync(uploadsDir)) {
     fs.mkdirSync(uploadsDir, { recursive: true });
@@ -54,6 +107,12 @@ export function createApp(options: { db: DatabaseSync; uploadsDir: string }) {
 
   const app = express();
   app.use(cors());
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    next();
+  });
   app.use(express.json({ limit: '2mb' }));
 
   const isCoordinatorAuthorized = (req: express.Request): boolean => {
@@ -102,7 +161,8 @@ export function createApp(options: { db: DatabaseSync; uploadsDir: string }) {
   app.get('/api/health', (_req, res) => {
     res.json({
       ok: true,
-      geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      geminiConfigured: defaultGeminiService.isConfigured(),
+      geminiCircuitState: defaultGeminiService.getCircuitState(),
       timestamp: new Date().toISOString(),
     });
   });
@@ -114,6 +174,23 @@ export function createApp(options: { db: DatabaseSync; uploadsDir: string }) {
       return;
     }
     res.json({ ok: true });
+  });
+
+  app.get('/api/settings/sound', (_req, res) => {
+    res.json(getSoundPreferences(db));
+  });
+
+  app.put('/api/settings/sound', requireCoordinatorAuth, (req, res) => {
+    const parsed = SoundPreferencesSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'Invalid sound preferences payload',
+        details: parsed.error.flatten(),
+      });
+      return;
+    }
+    const saved = updateSoundPreferences(db, parsed.data);
+    res.json(saved);
   });
 
   app.post('/api/ai/analyze', async (req, res) => {
@@ -133,13 +210,15 @@ export function createApp(options: { db: DatabaseSync; uploadsDir: string }) {
         location: parsed.data.location,
         attachments,
         uploadsDir,
+        categoryOverride: parsed.data.categoryOverride,
       });
       res.json(analysis);
     } catch (err) {
       if (err instanceof AiServiceError) {
         res.status(err.statusCode).json({
-          error: err.message,
+          error: err.userMessage,
           code: err.code,
+          retryable: err.retryable,
           manualFallbackAvailable: true,
         });
         return;
@@ -147,7 +226,8 @@ export function createApp(options: { db: DatabaseSync; uploadsDir: string }) {
       console.error('[POST /api/ai/analyze]', err);
       res.status(500).json({
         error: 'Unexpected error during AI analysis.',
-        code: 'INTERNAL_ERROR',
+        code: 'GEMINI_INTERNAL_ERROR',
+        retryable: false,
         manualFallbackAvailable: true,
       });
     }
@@ -178,8 +258,9 @@ export function createApp(options: { db: DatabaseSync; uploadsDir: string }) {
     } catch (err) {
       if (err instanceof AiServiceError) {
         res.status(err.statusCode).json({
-          error: err.message,
+          error: err.userMessage,
           code: err.code,
+          retryable: err.retryable,
           manualFallbackAvailable: true,
         });
         return;
@@ -187,7 +268,8 @@ export function createApp(options: { db: DatabaseSync; uploadsDir: string }) {
       console.error('[POST /api/ai/structure]', err);
       res.status(500).json({
         error: 'Unexpected error during report structuring.',
-        code: 'INTERNAL_ERROR',
+        code: 'GEMINI_INTERNAL_ERROR',
+        retryable: false,
         manualFallbackAvailable: true,
       });
     }
@@ -209,6 +291,31 @@ export function createApp(options: { db: DatabaseSync; uploadsDir: string }) {
         return;
       }
 
+      if (req.file.size <= 0) {
+        try {
+          (unlinkFile ?? fs.unlinkSync)(req.file.path);
+        } catch {
+          // ignore cleanup error
+        }
+        res.status(400).json({ error: 'Uploaded file is empty.' });
+        return;
+      }
+
+      if (
+        ALLOWED_IMAGE_MIME.has(req.file.mimetype) &&
+        !validateImageContent(req.file.path, req.file.mimetype)
+      ) {
+        try {
+          (unlinkFile ?? fs.unlinkSync)(req.file.path);
+        } catch {
+          // ignore cleanup error
+        }
+        res.status(400).json({
+          error: 'Uploaded image appears corrupted or does not match its declared format.',
+        });
+        return;
+      }
+
       const id = `att-${crypto.randomUUID()}`;
       try {
         const attachment = saveAttachmentRecord(db, {
@@ -221,6 +328,13 @@ export function createApp(options: { db: DatabaseSync; uploadsDir: string }) {
         });
         res.status(201).json(attachment);
       } catch (dbErr) {
+        try {
+          if (req.file?.path && fs.existsSync(req.file.path)) {
+            (unlinkFile ?? fs.unlinkSync)(req.file.path);
+          }
+        } catch {
+          // Best-effort cleanup of orphaned upload
+        }
         console.error('[POST /api/uploads]', dbErr);
         res.status(500).json({ error: 'Failed to store attachment metadata.' });
       }
@@ -259,6 +373,10 @@ export function createApp(options: { db: DatabaseSync; uploadsDir: string }) {
     }
 
     res.type(att.mimeType);
+    if (!att.isImage) {
+      const safeDownloadName = path.basename(att.originalName).replace(/["\r\n]/g, '_');
+      res.setHeader('Content-Disposition', `attachment; filename="${safeDownloadName}"`);
+    }
     res.sendFile(filePath);
   });
 
@@ -377,6 +495,75 @@ export function createApp(options: { db: DatabaseSync; uploadsDir: string }) {
       return;
     }
     res.json(updated);
+  });
+
+  app.delete('/api/incidents/:id', (req, res) => {
+    const idParam = String(req.params.id ?? '').trim();
+    if (!idParam) {
+      res.status(400).json({ error: 'Invalid report ID.' });
+      return;
+    }
+
+    const headerCode = req.header('x-tracking-code');
+    const bodyCode =
+      typeof req.body?.trackingCode === 'string' ? req.body.trackingCode : undefined;
+    const queryCode =
+      typeof req.query.code === 'string'
+        ? req.query.code
+        : typeof req.query.trackingCode === 'string'
+          ? req.query.trackingCode
+          : undefined;
+
+    const coordinatorAuthorized = isCoordinatorAuthorized(req);
+    const trackingCode = (headerCode || bodyCode || queryCode || '').trim();
+    if (!coordinatorAuthorized && !trackingCode) {
+      res.status(401).json({
+        error: 'Tracking code or coordinator authorization is required to delete a report.',
+        code: 'UNAUTHORIZED',
+      });
+      return;
+    }
+
+    try {
+      const result = coordinatorAuthorized
+        ? deleteIncidentByCoordinator(db, idParam, uploadsDir, unlinkFile)
+        : deleteIncidentByReporter(db, idParam, trackingCode, uploadsDir, unlinkFile);
+
+      if (result.outcome === 'not_found') {
+        res.status(404).json({ error: 'Report not found.' });
+        return;
+      }
+
+      if (result.outcome === 'unauthorized') {
+        res.status(403).json({
+          error: 'Invalid tracking code for this report.',
+          code: 'FORBIDDEN',
+        });
+        return;
+      }
+
+      if (result.outcome === 'ineligible') {
+        res.status(409).json({
+          error:
+            'This report can no longer be deleted because it has entered coordinator review.',
+          code: 'DELETE_LOCKED',
+          status: result.status,
+          reviewLocked: result.reviewLocked,
+        });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        deletedId: result.deletedId,
+        trackingCode: result.trackingCode,
+        message: 'Report deleted successfully.',
+        fileCleanupWarnings: result.fileCleanupWarnings,
+      });
+    } catch (err) {
+      console.error('[DELETE /api/incidents/:id]', err);
+      res.status(500).json({ error: 'Failed to delete report.' });
+    }
   });
 
   return app;

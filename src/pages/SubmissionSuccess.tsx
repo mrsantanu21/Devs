@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useLocation, useParams } from 'react-router-dom';
 import { ReporterHeader } from '../components/ReporterHeader';
 import { StatusBadge } from '../components/StatusBadge';
 import { useReportDraft } from '../context/ReportContext';
@@ -9,12 +9,16 @@ import type { IncidentRecord } from '../../shared/schemas';
 
 export function SubmissionSuccess() {
   const { code } = useParams<{ code: string }>();
+  const location = useLocation();
+  const stateIncident = (location.state as { incident?: IncidentRecord } | null)?.incident ?? null;
   const { draft, resetDraft } = useReportDraft();
-  const [incident, setIncident] = useState<IncidentRecord | null>(
-    draft.submittedIncident && (!code || draft.submittedIncident.trackingCode === code)
-      ? draft.submittedIncident
-      : null,
-  );
+  const initialIncident =
+    stateIncident && (!code || stateIncident.trackingCode === code)
+      ? stateIncident
+      : draft.submittedIncident && (!code || draft.submittedIncident.trackingCode === code)
+        ? draft.submittedIncident
+        : null;
+  const [incident, setIncident] = useState<IncidentRecord | null>(initialIncident);
   const [copied, setCopied] = useState(false);
   const [loading, setLoading] = useState(!incident && Boolean(code));
   const [error, setError] = useState<string | null>(null);

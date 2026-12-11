@@ -9,38 +9,55 @@ const EXAMPLE_SCENARIOS = [
   {
     key: 'road',
     label: 'Road Safety',
+    category: 'Road Safety',
     prompt: 'There is a large hole in the road near my house.',
   },
   {
     key: 'health',
     label: 'Health Concern',
+    category: 'Health & Environment',
     prompt: 'Several residents near the east block have been feeling dizzy after a strange chemical smell.',
   },
   {
     key: 'accident',
     label: 'Accident',
+    category: 'Accident & Safety',
     prompt: 'A delivery van hit a streetlight pole at the intersection.',
   },
   {
     key: 'theft',
     label: 'Theft / Security',
+    category: 'Theft / Security',
     prompt: 'My bicycle was taken from the campus rack earlier this afternoon.',
   },
   {
     key: 'infra',
     label: 'Infrastructure',
+    category: 'Public Infrastructure',
     prompt: 'There is a water leakage in my area pooling across the sidewalk.',
   },
   {
     key: 'tech',
     label: 'Technical Issue',
+    category: 'Technical Issue',
     prompt: 'The campus portal keeps timing out when I try to submit my semester form.',
   },
   {
     key: 'other',
     label: 'Other (Unlisted)',
+    category: 'Other / Unlisted',
     prompt: 'The public library study room acoustics have been disrupted by construction noise every morning.',
   },
+];
+
+const CATEGORY_OVERRIDES = [
+  'Road Safety',
+  'Public Infrastructure',
+  'Accident & Safety',
+  'Health & Environment',
+  'Theft / Security',
+  'Technical Issue',
+  'Other / Unlisted',
 ];
 
 export function AdaptiveConversation() {
@@ -50,12 +67,14 @@ export function AdaptiveConversation() {
     setDescription,
     setAnalysis,
     setAnswer,
+    clearAnswers,
     addAttachment,
     removeAttachment,
     setStructuredReport,
   } = useReportDraft();
 
   const [activeScenario, setActiveScenario] = useState<string>('');
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [loadingAnalysis, setLoadingAnalysis] = useState(false);
   const [structuring, setStructuring] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -84,6 +103,7 @@ export function AdaptiveConversation() {
     setError(null);
     setCanManualFallback(false);
     setActiveScenario(scenario.key);
+    clearAnswers();
     setDescription(scenario.prompt);
     setLoadingAnalysis(true);
     try {
@@ -95,6 +115,36 @@ export function AdaptiveConversation() {
       const apiErr = err as ApiError;
       setAnalysis(null);
       setError(apiErr.message);
+      setCanManualFallback(Boolean(apiErr.manualFallbackAvailable || apiErr.status >= 500));
+    } finally {
+      setLoadingAnalysis(false);
+    }
+  };
+
+  const handleCategoryOverride = async (newCategory: string) => {
+    setDrawerOpen(false);
+    setError(null);
+    setCanManualFallback(false);
+
+    const trimmedDesc = draft.description.trim();
+    if (trimmedDesc.length < 3) {
+      setError('Please enter a problem description before switching category.');
+      return;
+    }
+
+    setLoadingAnalysis(true);
+    try {
+      const res = await analyzeProblemApi({
+        description: trimmedDesc,
+        location: draft.location.trim() || undefined,
+        attachmentIds: draft.attachments.map((a) => a.id),
+        categoryOverride: newCategory,
+      });
+      setAnalysis(res);
+    } catch (err) {
+      const apiErr = err as ApiError;
+      setAnalysis(null);
+      setError(apiErr.message || 'Unable to regenerate adaptive UI for this category.');
       setCanManualFallback(Boolean(apiErr.manualFallbackAvailable || apiErr.status >= 500));
     } finally {
       setLoadingAnalysis(false);
@@ -137,11 +187,64 @@ export function AdaptiveConversation() {
     <div className="min-h-screen flex flex-col bg-background text-on-background">
       <ReporterHeader activeTab="report" showCoordinatorLink={false} />
 
-      <main className="flex-1 max-w-[1200px] w-full mx-auto px-4 sm:px-6 py-8">
+      <main className="flex-1 max-w-[1200px] w-full mx-auto px-4 sm:px-6 py-8 flex flex-col gap-6">
+        {/* Progress Stepper */}
+        <nav
+          aria-label="Reporting progress"
+          className="bg-surface border border-border rounded-xl p-4 flex flex-col gap-3"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-label-md text-deep-navy font-semibold">Report Progress</span>
+            <span className="text-label-md text-primary font-semibold">
+              Step 2 of 4 — Adaptive Details
+            </span>
+          </div>
+          <ol className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <li className="flex items-center gap-2.5">
+              <span className="w-6 h-6 rounded-full bg-success-bg text-on-success-bg flex items-center justify-center shrink-0">
+                <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
+                  check
+                </span>
+              </span>
+              <div className="flex flex-col">
+                <span className="text-label-md text-deep-navy">1. Describe</span>
+                <span className="text-label-sm text-secondary-text">Completed</span>
+              </div>
+            </li>
+            <li className="flex items-center gap-2.5">
+              <span className="w-6 h-6 rounded-full bg-primary text-on-primary flex items-center justify-center text-label-sm font-semibold ring-4 ring-light-blue shrink-0">
+                2
+              </span>
+              <div className="flex flex-col">
+                <span className="text-label-md text-primary font-semibold">2. Adaptive Details</span>
+                <span className="text-label-sm text-secondary-text">In progress</span>
+              </div>
+            </li>
+            <li className="flex items-center gap-2.5">
+              <span className="w-6 h-6 rounded-full bg-surface-subtle border border-border text-secondary-text flex items-center justify-center text-label-sm font-semibold shrink-0">
+                3
+              </span>
+              <div className="flex flex-col">
+                <span className="text-label-md text-secondary-text">3. Review &amp; Edit</span>
+                <span className="text-label-sm text-secondary-text">Next</span>
+              </div>
+            </li>
+            <li className="flex items-center gap-2.5">
+              <span className="w-6 h-6 rounded-full bg-surface-subtle border border-border text-secondary-text flex items-center justify-center text-label-sm font-semibold shrink-0">
+                4
+              </span>
+              <div className="flex flex-col">
+                <span className="text-label-md text-secondary-text">4. Submit &amp; Track</span>
+                <span className="text-label-sm text-secondary-text">Final</span>
+              </div>
+            </li>
+          </ol>
+        </nav>
+
         {/* Adaptive Scenario Switcher */}
         <section
           aria-label="Adaptive UI Examples"
-          className="mb-6 bg-surface border border-border rounded-xl p-4 flex flex-col gap-3"
+          className="bg-surface border border-border rounded-xl p-4 flex flex-col gap-3"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -153,7 +256,7 @@ export function AdaptiveConversation() {
               </h1>
             </div>
             <span className="text-body-sm text-secondary-text">
-              Test how Gemini renders relevant components per problem context
+              Watch how Record renders only relevant components per context
             </span>
           </div>
           <div id="scenario-tabs" className="flex flex-wrap gap-2">
@@ -181,7 +284,7 @@ export function AdaptiveConversation() {
         {error && (
           <div
             role="alert"
-            className="mb-6 p-4 rounded-xl bg-danger-bg border border-danger/30 text-on-danger-bg text-body-md flex flex-col gap-3"
+            className="p-4 rounded-xl bg-danger-bg border border-danger/30 text-on-danger-bg text-body-md flex flex-col gap-3"
           >
             <p className="font-medium">{error}</p>
             {canManualFallback && (
@@ -193,10 +296,7 @@ export function AdaptiveConversation() {
                 >
                   Continue with Manual Reporting
                 </button>
-                <Link
-                  to="/report"
-                  className="text-label-md text-deep-navy hover:underline"
-                >
+                <Link to="/report" className="text-label-md text-deep-navy hover:underline">
                   Return to Description
                 </Link>
               </div>
@@ -212,12 +312,13 @@ export function AdaptiveConversation() {
               <div className="bg-deep-navy text-on-deep-navy px-5 py-3.5 rounded-xl rounded-tr-sm max-w-[85%] shadow-sm">
                 <span className="block text-label-md text-light-blue mb-1">You</span>
                 <p id="user-msg" className="text-body-lg">
-                  {draft.description || 'No description entered yet. Select an example above or edit description.'}
+                  {draft.description ||
+                    'No description entered yet. Select an example above or edit description.'}
                 </p>
               </div>
             </div>
 
-            {/* AI Assistant Message */}
+            {/* AI Assistant Message with Inline Correction Trigger */}
             {(loadingAnalysis || analysis) && (
               <div className="flex items-start gap-3">
                 <div className="w-9 h-9 rounded-full bg-light-blue flex items-center justify-center shrink-0 mt-0.5">
@@ -235,7 +336,7 @@ export function AdaptiveConversation() {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-label-md text-primary font-semibold">Record AI</span>
                       {analysis && (
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <span
                             id="ai-category-badge"
                             className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-light-blue text-on-light-blue text-label-md"
@@ -248,9 +349,22 @@ export function AdaptiveConversation() {
                             </span>
                             <span>AI Suggested: {analysis.category}</span>
                           </span>
-                          <span className="px-2 py-0.5 rounded-full bg-surface-subtle text-on-surface-subtle text-label-sm">
-                            Urgency: {analysis.urgency}
-                          </span>
+                          <button
+                            id="inline-correct-btn"
+                            type="button"
+                            aria-expanded={drawerOpen}
+                            aria-controls="inline-category-drawer"
+                            onClick={() => setDrawerOpen((v) => !v)}
+                            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-surface border border-border-strong text-label-md text-deep-navy hover:border-primary hover:bg-light-blue transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                          >
+                            <span
+                              className="material-symbols-outlined text-[14px] text-primary"
+                              aria-hidden="true"
+                            >
+                              edit
+                            </span>
+                            <span>Switch Category</span>
+                          </button>
                         </div>
                       )}
                     </div>
@@ -260,16 +374,68 @@ export function AdaptiveConversation() {
                         : analysis?.assistantReply}
                     </p>
 
-                    {analysis && analysis.observedFromImage.length > 0 && (
-                      <div className="p-3 rounded-lg bg-background border border-border text-body-sm">
-                        <span className="text-label-md text-deep-navy block mb-1">
-                          Observable details from attached photo(s):
+                    {/* Inline Category Correction Drawer */}
+                    {drawerOpen && analysis && (
+                      <div
+                        id="inline-category-drawer"
+                        className="pt-3 border-t border-border flex flex-col gap-2"
+                      >
+                        <span className="text-label-md text-secondary-text">
+                          Select the category that fits best:
                         </span>
-                        <ul className="list-disc pl-5 text-secondary-text space-y-0.5">
-                          {analysis.observedFromImage.map((obs, idx) => (
-                            <li key={idx}>{obs}</li>
+                        <div className="flex flex-wrap gap-2">
+                          {CATEGORY_OVERRIDES.map((cat) => (
+                            <button
+                              key={cat}
+                              type="button"
+                              onClick={() => handleCategoryOverride(cat)}
+                              className={`override-chip px-3 py-1 rounded-full border text-label-md transition-colors ${
+                                analysis.category === cat
+                                  ? 'bg-light-blue border-primary text-on-light-blue font-semibold'
+                                  : 'bg-surface border-border text-deep-navy hover:border-primary hover:bg-light-blue'
+                              }`}
+                            >
+                              {cat}
+                            </button>
                           ))}
-                        </ul>
+                        </div>
+                      </div>
+                    )}
+
+                    {analysis && draft.attachments.some((a) => a.isImage) && (
+                      <div className="p-3 rounded-lg bg-background border border-border text-body-sm flex flex-col gap-1.5">
+                        <span className="text-label-md text-deep-navy block">
+                          {analysis.observedFromImage.length > 0
+                            ? 'Observable details from attached photo(s):'
+                            : 'Visual evidence inspection:'}
+                        </span>
+                        {analysis.evidenceSummary && (
+                          <p className="text-primary-text">{analysis.evidenceSummary}</p>
+                        )}
+                        {analysis.observedFromImage.length > 0 ? (
+                          <ul className="list-disc pl-5 text-secondary-text space-y-0.5">
+                            {analysis.observedFromImage.map((obs, idx) => (
+                              <li key={idx}>{obs}</li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <p className="text-secondary-text">
+                            Gemini inspected the attached photo(s) but could not identify specific
+                            visual details. Please confirm or describe what is shown below.
+                          </p>
+                        )}
+                        {analysis.visibleHazards.length > 0 && (
+                          <div className="pt-1">
+                            <span className="text-label-sm text-danger font-semibold block">
+                              Potential visible hazards:
+                            </span>
+                            <ul className="list-disc pl-5 text-danger space-y-0.5">
+                              {analysis.visibleHazards.map((hazard, idx) => (
+                                <li key={idx}>{hazard}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
                       </div>
                     )}
 
@@ -325,7 +491,7 @@ export function AdaptiveConversation() {
                           key={comp.id}
                           component={comp}
                           value={draft.answers[comp.id]}
-                          onChange={(val) => setAnswer(comp.id, val)}
+                          onChange={(val) => setAnswer(comp.id, val, comp.type)}
                           attachments={draft.attachments}
                           onAddAttachment={addAttachment}
                           onRemoveAttachment={removeAttachment}

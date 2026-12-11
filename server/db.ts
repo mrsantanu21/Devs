@@ -2,13 +2,16 @@ import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import type {
-  CreateIncidentRequest,
-  IncidentRecord,
-  IncidentStatus,
-  InternalNoteEntry,
-  StatusHistoryEntry,
-  UploadedAttachment,
+import {
+  DEFAULT_SOUND_PREFERENCES,
+  SoundPreferencesSchema,
+  type CreateIncidentRequest,
+  type IncidentRecord,
+  type IncidentStatus,
+  type InternalNoteEntry,
+  type SoundPreferences,
+  type StatusHistoryEntry,
+  type UploadedAttachment,
 } from '../shared/schemas.js';
 
 export interface StoredAttachmentRow {
@@ -47,6 +50,7 @@ export function createDatabase(dbPath: string): DatabaseSync {
       answers_json TEXT NOT NULL DEFAULT '{}',
       status TEXT NOT NULL DEFAULT 'Submitted',
       ai_source TEXT NOT NULL DEFAULT 'manual',
+      review_locked INTEGER NOT NULL DEFAULT 0,
       is_test_data INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
@@ -83,6 +87,12 @@ export function createDatabase(dbPath: string): DatabaseSync {
       FOREIGN KEY (incident_id) REFERENCES incidents(id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS app_settings (
+      key TEXT PRIMARY KEY,
+      value_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_incidents_tracking_code ON incidents(tracking_code);
     CREATE INDEX IF NOT EXISTS idx_incidents_status ON incidents(status);
     CREATE INDEX IF NOT EXISTS idx_attachments_incident ON attachments(incident_id);
@@ -90,12 +100,29 @@ export function createDatabase(dbPath: string): DatabaseSync {
     CREATE INDEX IF NOT EXISTS idx_internal_notes_incident ON internal_notes(incident_id);
   `);
 
-  // Safe migration for any pre-existing database created before is_test_data column
+  // Safe migration for any pre-existing database created before is_test_data / review_locked columns
   try {
     db.exec('ALTER TABLE incidents ADD COLUMN is_test_data INTEGER NOT NULL DEFAULT 0;');
   } catch {
     // Column already exists
   }
+  try {
+    db.exec('ALTER TABLE incidents ADD COLUMN review_locked INTEGER NOT NULL DEFAULT 0;');
+  } catch {
+    // Column already exists
+  }
+  db.exec(`
+    UPDATE incidents
+    SET review_locked = 1
+    WHERE review_locked = 0
+      AND (
+        status != 'Submitted'
+        OR EXISTS (
+          SELECT 1 FROM status_history sh
+          WHERE sh.incident_id = incidents.id AND sh.status != 'Submitted'
+        )
+      );
+  `);
 
   return db;
 }
@@ -199,12 +226,26 @@ export function getAttachmentsForIncident(
   });
 }
 
+function safeParseAnswers(raw: unknown): Record<string, string | string[]> {
+  if (typeof raw !== 'string' || !raw.trim()) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, string | string[]>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
 function mapIncidentRow(
   db: DatabaseSync,
   row: Record<string, unknown>,
 ): IncidentRecord {
   const id = String(row.id);
   const trackingCode = String(row.tracking_code);
+  const status = row.status as IncidentStatus;
+  const reviewLocked = Number(row.review_locked ?? 0) === 1;
   return {
     id,
     trackingCode,
@@ -217,10 +258,12 @@ function mapIncidentRow(
     urgency: (row.urgency as IncidentRecord['urgency']) ?? 'Medium',
     severityLabel: String(row.severity_label ?? ''),
     additionalDetails: String(row.additional_details ?? ''),
-    answers: JSON.parse(String(row.answers_json ?? '{}')),
+    answers: safeParseAnswers(row.answers_json),
     attachments: getAttachmentsForIncident(db, id, trackingCode),
-    status: row.status as IncidentStatus,
+    status,
     aiSource: String(row.ai_source ?? 'manual'),
+    reviewLocked,
+    canDelete: status === 'Submitted' && !reviewLocked,
     isTestData: Number(row.is_test_data ?? 0) === 1,
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
@@ -245,50 +288,58 @@ export function createIncident(db: DatabaseSync, input: CreateIncidentRequest): 
   const trackingCode = generateTrackingCode(db);
   const now = new Date().toISOString();
 
-  db.prepare(`
-    INSERT INTO incidents (
-      id, tracking_code, title, category, original_description, ai_summary,
-      location, occurred_at, urgency, severity_label, additional_details,
-      answers_json, status, ai_source, is_test_data, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
-  `).run(
-    id,
-    trackingCode,
-    input.title,
-    input.category,
-    input.originalDescription,
-    input.aiSummary,
-    input.location ?? '',
-    input.occurredAt || now,
-    input.urgency,
-    input.severityLabel,
-    input.additionalDetails ?? '',
-    JSON.stringify(input.answers ?? {}),
-    'Submitted',
-    input.aiSource ?? 'manual',
-    now,
-    now,
-  );
-
-  if (input.attachmentIds && input.attachmentIds.length > 0) {
-    const linkStmt = db.prepare(
-      'UPDATE attachments SET incident_id = ? WHERE id = ? AND incident_id IS NULL',
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    db.prepare(`
+      INSERT INTO incidents (
+        id, tracking_code, title, category, original_description, ai_summary,
+        location, occurred_at, urgency, severity_label, additional_details,
+        answers_json, status, ai_source, is_test_data, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+    `).run(
+      id,
+      trackingCode,
+      input.title,
+      input.category,
+      input.originalDescription,
+      input.aiSummary,
+      input.location ?? '',
+      input.occurredAt || now,
+      input.urgency,
+      input.severityLabel,
+      input.additionalDetails ?? '',
+      JSON.stringify(input.answers ?? {}),
+      'Submitted',
+      input.aiSource ?? 'manual',
+      now,
+      now,
     );
-    for (const attId of input.attachmentIds) {
-      linkStmt.run(id, attId);
-    }
-  }
 
-  db.prepare(`
-    INSERT INTO status_history (incident_id, status, message, actor, created_at)
-    VALUES (?, ?, ?, ?, ?)
-  `).run(
-    id,
-    'Submitted',
-    `Report confirmed by reporter and assigned tracking reference ${trackingCode}.`,
-    'Guest Reporter',
-    now,
-  );
+    if (input.attachmentIds && input.attachmentIds.length > 0) {
+      const linkStmt = db.prepare(
+        'UPDATE attachments SET incident_id = ? WHERE id = ? AND incident_id IS NULL',
+      );
+      for (const attId of input.attachmentIds) {
+        linkStmt.run(id, attId);
+      }
+    }
+
+    db.prepare(`
+      INSERT INTO status_history (incident_id, status, message, actor, created_at)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(
+      id,
+      'Submitted',
+      `Report confirmed by reporter and assigned tracking reference ${trackingCode}.`,
+      'Guest Reporter',
+      now,
+    );
+
+    db.exec('COMMIT;');
+  } catch (err) {
+    db.exec('ROLLBACK;');
+    throw err;
+  }
 
   return getIncidentByIdOrCode(db, id, false)!;
 }
@@ -391,31 +442,245 @@ export function updateIncidentStatus(
   publicNote?: string,
   actor = 'Coordinator',
 ): IncidentRecord | null {
-  const existing = getIncidentByIdOrCode(db, idOrCode, true);
-  if (!existing) return null;
-
   const now = new Date().toISOString();
-  db.prepare('UPDATE incidents SET status = ?, updated_at = ? WHERE id = ?').run(
-    status,
-    now,
-    existing.id,
+  const locksReview = status !== 'Submitted' ? 1 : 0;
+  let incidentId = '';
+
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    const row = db
+      .prepare('SELECT id FROM incidents WHERE id = ? OR UPPER(tracking_code) = UPPER(?)')
+      .get(idOrCode.trim(), idOrCode.trim()) as { id: string } | undefined;
+
+    if (!row) {
+      db.exec('ROLLBACK;');
+      return null;
+    }
+
+    incidentId = row.id;
+    db.prepare(`
+      UPDATE incidents
+      SET status = ?,
+          review_locked = CASE WHEN ? = 1 THEN 1 ELSE review_locked END,
+          updated_at = ?
+      WHERE id = ?
+    `).run(status, locksReview, now, incidentId);
+
+    const defaultMessages: Record<IncidentStatus, string> = {
+      Submitted: 'Report marked as Submitted.',
+      'Under Review': 'Assigned to a platform coordinator to verify details and priority.',
+      'In Progress': 'Coordinator routed the report and follow-up action is in progress.',
+      Resolved: 'Issue addressed and resolution summary posted.',
+      Closed: 'Report archived for reference.',
+    };
+
+    const message = publicNote?.trim() || defaultMessages[status];
+    db.prepare(`
+      INSERT INTO status_history (incident_id, status, message, actor, created_at)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(incidentId, status, message, actor, now);
+
+    db.exec('COMMIT;');
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK;');
+    } catch {
+      // ignore rollback error
+    }
+    throw err;
+  }
+
+  return getIncidentByIdOrCode(db, incidentId, true);
+}
+
+export type DeleteIncidentResult =
+  | { outcome: 'not_found' }
+  | { outcome: 'unauthorized' }
+  | { outcome: 'ineligible'; status: IncidentStatus; reviewLocked: boolean }
+  | {
+      outcome: 'deleted';
+      deletedId: string;
+      trackingCode: string;
+      fileCleanupWarnings: string[];
+    };
+
+function cleanupIncidentAttachmentFiles(
+  uploadsDir: string,
+  storedFilenames: string[],
+  unlinkFile: (filePath: string) => void,
+): string[] {
+  const fileCleanupWarnings: string[] = [];
+  const resolvedBase = path.resolve(uploadsDir);
+  for (const fname of storedFilenames) {
+    const safePath = path.resolve(uploadsDir, path.basename(fname));
+    if (!safePath.startsWith(resolvedBase)) {
+      fileCleanupWarnings.push(`Skipped unsafe path for ${fname}`);
+      continue;
+    }
+    try {
+      unlinkFile(safePath);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== 'ENOENT') {
+        console.warn(`[Record] Attachment file cleanup warning (${fname}):`, (err as Error).message);
+        fileCleanupWarnings.push(`Could not remove file ${fname}: ${(err as Error).message}`);
+      }
+    }
+  }
+  return fileCleanupWarnings;
+}
+
+export function deleteIncidentByReporter(
+  db: DatabaseSync,
+  idOrCode: string,
+  trackingCode: string,
+  uploadsDir: string,
+  unlinkFile: (filePath: string) => void = (p) => fs.unlinkSync(p),
+): DeleteIncidentResult {
+  const normalizedTarget = idOrCode.trim();
+  const normalizedCode = trackingCode.trim();
+  let deletedId = '';
+  let resolvedTrackingCode = '';
+  let storedFilenames: string[] = [];
+
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    const row = db
+      .prepare(
+        'SELECT id, tracking_code, status, review_locked FROM incidents WHERE id = ? OR UPPER(tracking_code) = UPPER(?)',
+      )
+      .get(normalizedTarget, normalizedTarget) as
+      | { id: string; tracking_code: string; status: string; review_locked: number }
+      | undefined;
+
+    if (!row) {
+      db.exec('ROLLBACK;');
+      return { outcome: 'not_found' };
+    }
+
+    if (!normalizedCode || row.tracking_code.toUpperCase() !== normalizedCode.toUpperCase()) {
+      db.exec('ROLLBACK;');
+      return { outcome: 'unauthorized' };
+    }
+
+    const reviewLocked = Number(row.review_locked ?? 0) === 1;
+    if (row.status !== 'Submitted' || reviewLocked) {
+      db.exec('ROLLBACK;');
+      return {
+        outcome: 'ineligible',
+        status: row.status as IncidentStatus,
+        reviewLocked,
+      };
+    }
+
+    const attRows = db
+      .prepare('SELECT stored_filename FROM attachments WHERE incident_id = ?')
+      .all(row.id) as Array<{ stored_filename: string }>;
+    storedFilenames = attRows.map((a) => String(a.stored_filename));
+
+    const delResult = db
+      .prepare(
+        "DELETE FROM incidents WHERE id = ? AND status = 'Submitted' AND review_locked = 0",
+      )
+      .run(row.id);
+
+    if (delResult.changes === 0) {
+      db.exec('ROLLBACK;');
+      return {
+        outcome: 'ineligible',
+        status: row.status as IncidentStatus,
+        reviewLocked: true,
+      };
+    }
+
+    deletedId = row.id;
+    resolvedTrackingCode = row.tracking_code;
+    db.exec('COMMIT;');
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK;');
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
+
+  // Database deletion is committed; now safely clean up physical attachment files
+  const fileCleanupWarnings = cleanupIncidentAttachmentFiles(
+    uploadsDir,
+    storedFilenames,
+    unlinkFile,
   );
 
-  const defaultMessages: Record<IncidentStatus, string> = {
-    Submitted: 'Report marked as Submitted.',
-    'Under Review': 'Assigned to a platform coordinator to verify details and priority.',
-    'In Progress': 'Coordinator routed the report and follow-up action is in progress.',
-    Resolved: 'Issue addressed and resolution summary posted.',
-    Closed: 'Report archived for reference.',
+  return {
+    outcome: 'deleted',
+    deletedId,
+    trackingCode: resolvedTrackingCode,
+    fileCleanupWarnings,
   };
+}
 
-  const message = publicNote?.trim() || defaultMessages[status];
-  db.prepare(`
-    INSERT INTO status_history (incident_id, status, message, actor, created_at)
-    VALUES (?, ?, ?, ?, ?)
-  `).run(existing.id, status, message, actor, now);
+export function deleteIncidentByCoordinator(
+  db: DatabaseSync,
+  idOrCode: string,
+  uploadsDir: string,
+  unlinkFile: (filePath: string) => void = (p) => fs.unlinkSync(p),
+): DeleteIncidentResult {
+  const normalizedTarget = idOrCode.trim();
+  let deletedId = '';
+  let resolvedTrackingCode = '';
+  let storedFilenames: string[] = [];
 
-  return getIncidentByIdOrCode(db, existing.id, true);
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    const row = db
+      .prepare(
+        'SELECT id, tracking_code FROM incidents WHERE id = ? OR UPPER(tracking_code) = UPPER(?)',
+      )
+      .get(normalizedTarget, normalizedTarget) as
+      | { id: string; tracking_code: string }
+      | undefined;
+
+    if (!row) {
+      db.exec('ROLLBACK;');
+      return { outcome: 'not_found' };
+    }
+
+    const attRows = db
+      .prepare('SELECT stored_filename FROM attachments WHERE incident_id = ?')
+      .all(row.id) as Array<{ stored_filename: string }>;
+    storedFilenames = attRows.map((a) => String(a.stored_filename));
+
+    const delResult = db.prepare('DELETE FROM incidents WHERE id = ?').run(row.id);
+    if (delResult.changes === 0) {
+      db.exec('ROLLBACK;');
+      return { outcome: 'not_found' };
+    }
+
+    deletedId = row.id;
+    resolvedTrackingCode = row.tracking_code;
+    db.exec('COMMIT;');
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK;');
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
+
+  const fileCleanupWarnings = cleanupIncidentAttachmentFiles(
+    uploadsDir,
+    storedFilenames,
+    unlinkFile,
+  );
+
+  return {
+    outcome: 'deleted',
+    deletedId,
+    trackingCode: resolvedTrackingCode,
+    fileCleanupWarnings,
+  };
 }
 
 export function addInternalNote(
@@ -436,4 +701,37 @@ export function addInternalNote(
   db.prepare('UPDATE incidents SET updated_at = ? WHERE id = ?').run(now, existing.id);
 
   return getIncidentByIdOrCode(db, existing.id, true);
+}
+
+const SOUND_SETTINGS_KEY = 'sound_preferences';
+
+export function getSoundPreferences(db: DatabaseSync): SoundPreferences {
+  const row = db
+    .prepare('SELECT value_json FROM app_settings WHERE key = ?')
+    .get(SOUND_SETTINGS_KEY) as { value_json?: unknown } | undefined;
+  if (!row || typeof row.value_json !== 'string') {
+    return structuredClone(DEFAULT_SOUND_PREFERENCES);
+  }
+  try {
+    const parsed = SoundPreferencesSchema.safeParse(JSON.parse(row.value_json));
+    return parsed.success ? parsed.data : structuredClone(DEFAULT_SOUND_PREFERENCES);
+  } catch {
+    return structuredClone(DEFAULT_SOUND_PREFERENCES);
+  }
+}
+
+export function updateSoundPreferences(
+  db: DatabaseSync,
+  prefs: SoundPreferences,
+): SoundPreferences {
+  const validated = SoundPreferencesSchema.parse(prefs);
+  const now = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO app_settings (key, value_json, updated_at)
+    VALUES (?, ?, ?)
+    ON CONFLICT(key) DO UPDATE SET
+      value_json = excluded.value_json,
+      updated_at = excluded.updated_at
+  `).run(SOUND_SETTINGS_KEY, JSON.stringify(validated), now);
+  return validated;
 }

@@ -1,8 +1,10 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ReporterHeader } from '../components/ReporterHeader';
+import { useNotifications } from '../context/NotificationContext';
 import { useReportDraft } from '../context/ReportContext';
 import { ApiError, analyzeProblemApi, uploadFileApi } from '../lib/api';
+import { validateUploadSelection } from '../lib/uploadValidation';
 import { createVoiceCapture, detectBrowserLocation } from '../lib/voiceAndGeo';
 
 const EXAMPLE_PROMPTS = [
@@ -15,6 +17,7 @@ const EXAMPLE_PROMPTS = [
 
 export function ReportingWorkspace() {
   const navigate = useNavigate();
+  const { notify } = useNotifications();
   const {
     draft,
     setDescription,
@@ -29,6 +32,12 @@ export function ReportingWorkspace() {
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const voiceRef = useRef(createVoiceCapture());
+
+  useEffect(() => {
+    return () => {
+      voiceRef.current.stop();
+    };
+  }, []);
 
   const [listening, setListening] = useState(false);
   const [showLocationBox, setShowLocationBox] = useState(Boolean(draft.location));
@@ -58,18 +67,40 @@ export function ReportingWorkspace() {
     );
   };
 
-  const handleFileUpload = async (files: FileList | null) => {
+  const handleFileUpload = async (files: FileList | null, imagesOnly = false) => {
     if (!files || files.length === 0) return;
     setError(null);
     setCanManualFallback(false);
+
+    const { validFiles, warnings } = validateUploadSelection(
+      files,
+      draft.attachments,
+      imagesOnly,
+    );
+    if (warnings.length > 0) {
+      setError(warnings[0]);
+    }
+    if (validFiles.length === 0) {
+      if (imageInputRef.current) imageInputRef.current.value = '';
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
+    }
+
     setUploading(true);
     try {
-      for (const file of Array.from(files)) {
+      for (const file of validFiles) {
         const uploaded = await uploadFileApi(file);
         addAttachment(uploaded);
       }
     } catch (err) {
-      setError((err as Error).message);
+      const msg = (err as Error).message;
+      setError(msg);
+      notify({
+        type: 'WARNING',
+        title: 'Upload Failed',
+        message: msg,
+        dedupKey: `upload_err:${msg}`,
+      });
     } finally {
       setUploading(false);
       if (imageInputRef.current) imageInputRef.current.value = '';
@@ -113,8 +144,15 @@ export function ReportingWorkspace() {
       navigate('/report/conversation');
     } catch (err) {
       const apiErr = err as ApiError;
-      setError(apiErr.message || 'Unable to reach AI analysis service.');
+      const msg = apiErr.message || 'Unable to reach AI analysis service.';
+      setError(msg);
       setCanManualFallback(Boolean(apiErr.manualFallbackAvailable || apiErr.status >= 500));
+      notify({
+        type: 'WARNING',
+        title: 'AI Analysis Unavailable',
+        message: msg,
+        dedupKey: `ai_err:${apiErr.code || msg}`,
+      });
     } finally {
       setAnalyzing(false);
     }
@@ -167,15 +205,15 @@ export function ReportingWorkspace() {
               accept="image/jpeg,image/png,image/webp,image/gif"
               multiple
               className="hidden"
-              onChange={(e) => handleFileUpload(e.target.files)}
+              onChange={(e) => handleFileUpload(e.target.files, true)}
             />
             <input
               ref={fileInputRef}
               type="file"
-              accept="image/*,.pdf,.txt,.csv,.doc,.docx"
+              accept="image/jpeg,image/png,image/webp,image/gif,.pdf,.txt,.csv,.doc,.docx"
               multiple
               className="hidden"
-              onChange={(e) => handleFileUpload(e.target.files)}
+              onChange={(e) => handleFileUpload(e.target.files, false)}
             />
 
             {/* Optional Location Input Bar */}
@@ -223,31 +261,51 @@ export function ReportingWorkspace() {
               </div>
             )}
 
-            {/* Optional attached pills row */}
-            {draft.attachments.length > 0 && (
+            {/* Optional attached previews row */}
+            {(draft.attachments.length > 0 || uploading) && (
               <div
                 id="composer-attachments"
-                className="flex flex-wrap items-center gap-2 pt-3 border-t border-border mt-3"
+                className="flex flex-col gap-2.5 pt-3 border-t border-border mt-3"
               >
-                {draft.attachments.map((att) => (
-                  <span
-                    key={att.id}
-                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-light-blue text-on-light-blue text-label-md"
-                  >
-                    <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
-                      {att.isImage ? 'image' : 'attach_file'}
-                    </span>
-                    <span>{att.originalName}</span>
-                    <button
-                      type="button"
-                      aria-label={`Remove ${att.originalName}`}
-                      onClick={() => removeAttachment(att.id)}
-                      className="ml-1 hover:text-danger"
-                    >
-                      ×
-                    </button>
+                {uploading && (
+                  <span className="text-label-sm text-primary font-medium">
+                    Uploading evidence to secure storage...
                   </span>
-                ))}
+                )}
+                <div className="flex flex-wrap items-center gap-2.5">
+                  {draft.attachments.map((att) => (
+                    <div
+                      key={att.id}
+                      className="inline-flex items-center gap-2 p-1.5 pr-2.5 rounded-lg bg-light-blue/60 border border-primary/25 text-on-light-blue text-label-md"
+                    >
+                      {att.isImage ? (
+                        <img
+                          src={att.url}
+                          alt={att.originalName}
+                          className="w-10 h-10 object-cover rounded-md shrink-0 border border-border"
+                        />
+                      ) : (
+                        <span className="material-symbols-outlined text-[16px] pl-1" aria-hidden="true">
+                          attach_file
+                        </span>
+                      )}
+                      <div className="flex flex-col leading-tight">
+                        <span className="max-w-[160px] truncate font-medium">{att.originalName}</span>
+                        <span className="text-[11px] text-secondary-text">
+                          {(att.sizeBytes / 1024).toFixed(0)} KB
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        aria-label={`Remove ${att.originalName}`}
+                        onClick={() => removeAttachment(att.id)}
+                        className="ml-1 w-5 h-5 rounded-full hover:bg-danger-bg hover:text-danger flex items-center justify-center"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
 

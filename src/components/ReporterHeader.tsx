@@ -1,4 +1,5 @@
 import { Link } from 'react-router-dom';
+import { ThemeToggle } from './ThemeToggle';
 
 interface ReporterHeaderProps {
   activeTab: 'report' | 'my-reports' | 'track' | 'none';
@@ -11,8 +12,8 @@ export function ReporterHeader({
 }: ReporterHeaderProps) {
   const navClass = (tab: 'report' | 'my-reports' | 'track') =>
     activeTab === tab
-      ? 'px-3.5 py-2 rounded-md bg-light-blue text-on-light-blue text-label-lg font-semibold'
-      : 'px-3.5 py-2 rounded-md text-secondary-text hover:text-deep-navy hover:bg-surface-subtle text-label-lg transition-colors duration-state-change';
+      ? 'px-3.5 py-1.5 rounded-md bg-surface text-deep-navy shadow-sm text-label-md font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary'
+      : 'px-3.5 py-1.5 rounded-md text-secondary-text hover:text-deep-navy hover:bg-surface/60 text-label-md transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary';
 
   return (
     <header className="bg-surface border-b border-border sticky top-0 z-30">
@@ -29,23 +30,39 @@ export function ReporterHeader({
           <span className="font-headline text-title-lg text-deep-navy tracking-tight">Record</span>
         </Link>
 
-        <nav aria-label="Reporter Navigation" className="hidden md:flex items-center gap-2">
-          <Link to="/report" className={navClass('report')}>
+        <nav
+          aria-label="Reporter Navigation"
+          className="hidden md:flex items-center gap-1.5 bg-background border border-border rounded-lg p-1"
+        >
+          <Link
+            to="/report"
+            aria-current={activeTab === 'report' ? 'page' : undefined}
+            className={navClass('report')}
+          >
             New Report
           </Link>
-          <Link to="/my-reports" className={navClass('my-reports')}>
+          <Link
+            to="/my-reports"
+            aria-current={activeTab === 'my-reports' ? 'page' : undefined}
+            className={navClass('my-reports')}
+          >
             My Reports
           </Link>
-          <Link to="/track" className={navClass('track')}>
+          <Link
+            to="/track"
+            aria-current={activeTab === 'track' ? 'page' : undefined}
+            className={navClass('track')}
+          >
             Track Report
           </Link>
         </nav>
 
         <div className="flex items-center gap-2.5">
+          <ThemeToggle variant="surface" />
           {showCoordinatorLink && (
             <Link
               to="/coordinator"
-              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-border text-label-md text-secondary-text hover:text-deep-navy hover:bg-surface-subtle transition-colors"
+              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-border bg-surface text-label-md text-secondary-text hover:text-deep-navy hover:border-border-strong transition-colors"
             >
               <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
                 admin_panel_settings
@@ -53,12 +70,43 @@ export function ReporterHeader({
               <span>Coordinator</span>
             </Link>
           )}
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-surface-subtle border border-border">
-            <span className="w-2 h-2 rounded-full bg-success" aria-hidden="true" />
+          <div className="inline-flex items-center gap-2 pl-1.5 pr-3 py-1 rounded-full bg-surface border border-border-strong shadow-sm">
+            <span className="w-6 h-6 rounded-full bg-light-blue text-on-light-blue flex items-center justify-center text-label-sm font-semibold">
+              GR
+            </span>
             <span className="text-label-md text-deep-navy">Guest Reporter</span>
+            <span className="w-2 h-2 rounded-full bg-success" aria-hidden="true" />
           </div>
         </div>
       </div>
+
+      {/* Mobile Navigation */}
+      <nav
+        aria-label="Mobile Reporter Navigation"
+        className="flex md:hidden items-center justify-around gap-1 px-4 py-2 bg-background border-t border-border"
+      >
+        <Link
+          to="/report"
+          aria-current={activeTab === 'report' ? 'page' : undefined}
+          className={navClass('report')}
+        >
+          New Report
+        </Link>
+        <Link
+          to="/my-reports"
+          aria-current={activeTab === 'my-reports' ? 'page' : undefined}
+          className={navClass('my-reports')}
+        >
+          My Reports
+        </Link>
+        <Link
+          to="/track"
+          aria-current={activeTab === 'track' ? 'page' : undefined}
+          className={navClass('track')}
+        >
+          Track Report
+        </Link>
+      </nav>
     </header>
   );
 }

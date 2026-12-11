@@ -1,21 +1,18 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import type {
+  AdaptiveComponentType,
   AiAnalysisResponse,
   AiStructuredReport,
   IncidentRecord,
   UploadedAttachment,
 } from '../../shared/schemas';
+import {
+  applyAnalysisToDraft,
+  applyAnswerToDraft,
+  type ReportDraftState,
+} from '../../shared/reportDraft';
 
-export interface ReportDraftState {
-  description: string;
-  location: string;
-  attachments: UploadedAttachment[];
-  analysis: AiAnalysisResponse | null;
-  answers: Record<string, string | string[]>;
-  structuredReport: AiStructuredReport | null;
-  additionalDetails: string;
-  submittedIncident: IncidentRecord | null;
-}
+export type { ReportDraftState };
 
 const DEFAULT_DRAFT: ReportDraftState = {
   description: '',
@@ -38,13 +35,21 @@ interface ReportContextValue {
   addAttachment: (att: UploadedAttachment) => void;
   removeAttachment: (id: string) => void;
   setAnalysis: (analysis: AiAnalysisResponse | null) => void;
-  setAnswer: (componentId: string, value: string | string[]) => void;
+  setAnswer: (
+    componentId: string,
+    value: string | string[],
+    componentType?: AdaptiveComponentType,
+  ) => void;
+  clearAnswers: () => void;
   setStructuredReport: (report: AiStructuredReport | null) => void;
   setAdditionalDetails: (details: string) => void;
   setSubmittedIncident: (incident: IncidentRecord | null) => void;
   resetDraft: () => void;
   myReportCodes: string[];
   rememberSubmittedCode: (code: string) => void;
+  forgetSubmittedCode: (code: string) => void;
+  flashNotice: string | null;
+  setFlashNotice: (message: string | null) => void;
 }
 
 const ReportContext = createContext<ReportContextValue | null>(null);
@@ -71,6 +76,7 @@ export function ReportProvider({ children }: { children: React.ReactNode }) {
     }
     return [];
   });
+  const [flashNotice, setFlashNotice] = useState<string | null>(null);
 
   useEffect(() => {
     try {
@@ -99,25 +105,16 @@ export function ReportProvider({ children }: { children: React.ReactNode }) {
     }));
 
   const setAnalysis = (analysis: AiAnalysisResponse | null) =>
-    setDraft((prev) => ({
-      ...prev,
-      analysis,
-      answers: analysis?.detectedLocation && !prev.location
-        ? { ...prev.answers, location: analysis.detectedLocation }
-        : prev.answers,
-    }));
+    setDraft((prev) => applyAnalysisToDraft(prev, analysis));
 
-  const setAnswer = (componentId: string, value: string | string[]) =>
-    setDraft((prev) => {
-      const next: ReportDraftState = {
-        ...prev,
-        answers: { ...prev.answers, [componentId]: value },
-      };
-      if (componentId === 'location' && typeof value === 'string') {
-        next.location = value;
-      }
-      return next;
-    });
+  const setAnswer = (
+    componentId: string,
+    value: string | string[],
+    componentType?: AdaptiveComponentType,
+  ) => setDraft((prev) => applyAnswerToDraft(prev, componentId, value, componentType));
+
+  const clearAnswers = () =>
+    setDraft((prev) => ({ ...prev, answers: {} }));
 
   const setStructuredReport = (structuredReport: AiStructuredReport | null) =>
     setDraft((prev) => ({ ...prev, structuredReport }));
@@ -142,6 +139,24 @@ export function ReportProvider({ children }: { children: React.ReactNode }) {
     });
   };
 
+  const forgetSubmittedCode = (code: string) => {
+    const normalized = code.trim().toUpperCase();
+    setMyReportCodes((prev) => {
+      const next = prev.filter((c) => c.trim().toUpperCase() !== normalized);
+      try {
+        localStorage.setItem(MY_REPORTS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+    setDraft((prev) =>
+      prev.submittedIncident?.trackingCode.toUpperCase() === normalized
+        ? { ...prev, submittedIncident: null }
+        : prev,
+    );
+  };
+
   return (
     <ReportContext.Provider
       value={{
@@ -152,12 +167,16 @@ export function ReportProvider({ children }: { children: React.ReactNode }) {
         removeAttachment,
         setAnalysis,
         setAnswer,
+        clearAnswers,
         setStructuredReport,
         setAdditionalDetails,
         setSubmittedIncident,
         resetDraft,
         myReportCodes,
         rememberSubmittedCode,
+        forgetSubmittedCode,
+        flashNotice,
+        setFlashNotice,
       }}
     >
       {children}
